@@ -175,6 +175,7 @@ void Motor_Encoder_Init(void)
  * ========================================================================= */
 void Motor_Encoder_Update(void)
 {
+    const float deltaT = 0.005f;            // Sampling Time = 0.005f
     /* --- Left wheel: TIM1 (16-bit) --- */
     uint16_t leftCnt = (uint16_t)TIM1->CNT;
     /* (uint16_t)(cur - prev) wraps correctly in [0, 65535].
@@ -184,6 +185,9 @@ void Motor_Encoder_Update(void)
     g_EncLeft.currCnt     = leftCnt;
     g_EncLeft.deltaCounts = (int32_t)leftDelta;
     g_EncLeft.positionMM += (float)leftDelta * ENCODER_MM_PER_COUNT;
+
+    float rawVelLeft = ((float)leftDelta * ENCODER_MM_PER_COUNT) / deltaT;
+    g_EncLeft.velocityEMA = MOTOR_EMA_ALPHA * rawVelLeft + (1.0f - MOTOR_EMA_ALPHA) * g_EncLeft.velocityEMA;
 	
     /* --- Right wheel: TIM4 (16-bit) --- */
     uint16_t rightCnt = (uint16_t)TIM4->CNT;
@@ -192,6 +196,9 @@ void Motor_Encoder_Update(void)
     g_EncRight.currCnt     = rightCnt;
     g_EncRight.deltaCounts = (int32_t)rightDelta;
     g_EncRight.positionMM += (float)rightDelta * ENCODER_MM_PER_COUNT;
+
+    float rawVelRight = ((float)rightDelta * ENCODER_MM_PER_COUNT) / deltaT;
+    g_EncRight.velocityEMA = MOTOR_EMA_ALPHA * rawVelRight + (1.0f - MOTOR_EMA_ALPHA) * g_EncRight.velocityEMA;
 
     /* --- Chassis position: average displacement of both wheels ---
      * x += ((ΔpulseL + ΔpulseR) / 2) × mm_per_count
@@ -278,18 +285,6 @@ float Motor_Get_Position(uint8_t side)
 float Motor_Get_Velocity(uint8_t side, float deltaT)
 {
     Encoder_t *enc = (side == 0) ? &g_EncLeft : &g_EncRight;
-
-    /* Guard against zero / negative time to prevent division by zero */
-    if (deltaT <= 0.0f)
-    {
-        return enc->velocityEMA;
-    }
-
-    float rawVelocity = ((float)enc->deltaCounts * ENCODER_MM_PER_COUNT) / deltaT;
-
-    /* EMA: blend raw measurement with previous filtered value */
-    enc->velocityEMA = MOTOR_EMA_ALPHA * rawVelocity
-                     + (1.0f - MOTOR_EMA_ALPHA) * enc->velocityEMA;
 
     return enc->velocityEMA;
 }

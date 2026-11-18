@@ -49,13 +49,15 @@
 #define RAD_TO_DEG                  (180.0f / 3.14159265f)          /*!< Conversion factor radians to degrees */
 
 /* Safety Failsafe Limits */
-#define FALLEN_ANGLE_LIMIT_DEG      35.0f                           /*!< Emergency cutoff if |pitch| > 35° */
-#define RECOVERY_ANGLE_LIMIT_DEG    3.0f                            /*!< Auto re-enable when |pitch| < 3° */
+#define ROBOT_FALLEN_ANGLE_DEG      35.0f                           /*!< Emergency cutoff if |pitch| > 35° */
+#define ROBOT_RECOVERY_ANGLE_DEG    10.0f                           /*!< Stable recovery angle range: [-10°, 10°] */
+#define ROBOT_STABLE_TIME_S         2.0f                            /*!< Required stable upright duration: 2.0 s */
+#define ROBOT_STABLE_TICKS       	((uint16_t)(ROBOT_STABLE_TIME_S * CONTROL_LOOP_FREQ_HZ)) 	/*!< 2.0s * 200Hz = 400 ticks */
 
 /* Motor & Actuator Parameters */
 #define BATTERY_VOLTAGE             12.0f                           /*!< Nominal battery pack voltage (V) */
-#define PWM_MAX_ARR                 1999                            /*!< TIM3 ARR for 12.5 kHz PWM */
-#define MOTOR_DEADBAND_PWM          200                            	/*!< Deadband compensation count */
+#define MOTOR_PWM_MAX_ARR           1999                            /*!< TIM3 ARR for 12.5 kHz PWM */
+#define MOTOR_DEADBAND_PWM          130                           	/*!< Deadband compensation count */
 
 /* Motion & Steering Targets */
 #define DRIVE_VELOCITY_TARGET       0.25f                           /*!< Target forward/reverse velocity (m/s) */
@@ -66,20 +68,23 @@
 /* =========================================================================
  * Global Hardware & Library Handles
  * ========================================================================= */
-static MPU6050_t     g_mpu6050;
-static Kalman_t      g_kalman;
-static LQR_t         g_lqr;
-static HC05_Device_t g_hc05;
+static MPU6050_t     imu;
+static Kalman_t      kalmanFilter;
+static LQR_t         lqrController;
+static HC05_Device_t hc05;
 
 /* =========================================================================
  * System State Variables
  * ========================================================================= */
-static volatile float g_pitch_deg        = 0.0f;    /*!< Current estimated pitch angle (degrees) */
-static volatile float g_gyro_y_dps       = 0.0f;    /*!< Calibrated pitch angular velocity (°/s) */
-static volatile float g_theta_offset_deg = -1.27f;  /*!< Mechanical balance equilibrium trim angle */
-static volatile float g_steering_voltage = 0.0f;    /*!< Turning differential voltage (V) */
-static volatile bool  g_robot_enabled    = false;   /*!< Active balance control state flag */
-static volatile uint8_t g_telemetry_flag = 0;       /*!< Flag to trigger Bluetooth telemetry in main */
+static volatile float pitch_deg        = 0.0f;    /*!< Current estimated pitch angle (degrees) */
+static volatile float gyroY_dps       = 0.0f;    /*!< Calibrated pitch angular velocity (°/s) */
+static volatile float thetaOffset_deg = -0.95f; /*!< Mechanical balance equilibrium trim angle -> Optimal value */
+static volatile float chassisPos_m    = 0.0f;    /*!< Chassis linear displacement x (m) */
+static volatile float chassisVel_m_s  = 0.0f;    /*!< Chassis linear velocity x_dot (m/s) */
+static volatile float voltage_va       = 0.0f;    /*!< Control balance voltage Va (V) */
+static volatile float steering_voltage = 0.0f;    /*!< Turning differential voltage (V) */
+static volatile bool  robotStateEnabled    = false;   /*!< Active balance control state flag */
+static volatile uint8_t telemetry_flag = 0;       /*!< Flag to trigger Bluetooth telemetry in main */
 
 /* =========================================================================
  * Private Function Prototypes
@@ -113,19 +118,19 @@ int main(void)
     Motor_Encoder_Init();
 
     /* 5. Initialize HC-05 Bluetooth Interface (USART2 @ 115200 baud) */
-    HC05_Init(&g_hc05, NULL);
+    HC05_Init(&hc05, NULL);
 
     /* 6. Initialize LQR Controller Structure */
-    LQR_Init(&g_lqr);
-    g_lqr.deadband_pwm = MOTOR_DEADBAND_PWM;
-    g_lqr.max_voltage  = BATTERY_VOLTAGE;
+    LQR_Init(&lqrController);
+    lqrController.deadband_pwm = MOTOR_DEADBAND_PWM;
+    lqrController.max_voltage  = BATTERY_VOLTAGE;
 
     /* 7. Initialize Kalman Filter for Pitch Estimation */
-    Kalman_Init(&g_kalman);
+    Kalman_Init(&kalmanFilter);
 	
 	/* 8. Initialize MPU-6050 6-DoF IMU (Fast Mode 400 kHz on I2C1) */
 	uint8_t count = 0;
-	while (MPU6050_Init(&g_mpu6050, NULL) != MPU6050_OK)
+	while (MPU6050_Init(&imu, NULL) != MPU6050_OK)
 	{
 		if (count >= 500)
 			break;
@@ -144,24 +149,24 @@ int main(void)
     LED_BUILTIN_ON(); // LED active during calibration
 
     /* Calibrate zero-rate gyro drift offsets */
-    MPU6050_CalibrateGyro(&g_mpu6050, 400);
+    MPU6050_CalibrateGyro(&imu, 400);
 
     /* Pre-seed Kalman filter with initial accelerometer tilt angle */
-    MPU6050_ReadScaledData(&g_mpu6050);
-    float init_pitch = atan2f(-g_mpu6050.ScaledData.Accel_X, g_mpu6050.ScaledData.Accel_Z) * RAD_TO_DEG;
-    Kalman_SetAngle(&g_kalman, init_pitch);
-    g_pitch_deg = init_pitch;
+    MPU6050_ReadScaledData(&imu);
+    float init_pitch = atan2f(-imu.ScaledData.Accel_X, imu.ScaledData.Accel_Z) * RAD_TO_DEG;
+    Kalman_SetAngle(&kalmanFilter, init_pitch);
+    pitch_deg = init_pitch;
 
     /* Check initial orientation before enabling control */
-    float init_error = fabsf(init_pitch - g_theta_offset_deg);
-    if (init_error < RECOVERY_ANGLE_LIMIT_DEG)
+    float init_error = fabsf(init_pitch - thetaOffset_deg);
+    if (init_error < ROBOT_RECOVERY_ANGLE_DEG)
     {
-        g_robot_enabled = true;
+        robotStateEnabled = true;
         LED_BUILTIN_ON();  /* LED BuiltIn is ON when robot operates normally*/
     }
     else
     {
-        g_robot_enabled = false;
+        robotStateEnabled = false;
         LED_BUILTIN_OFF(); /* LED BuiltIn is OFF when the robot falls over. Keep it off until the robot is upright again.*/
     }
 
@@ -182,74 +187,72 @@ int main(void)
         /* -----------------------------------------------------------------
          * 1. Process Incoming Bluetooth Packets from HC-05
          * ----------------------------------------------------------------- */
-        if (HC05_Receive_Frame(&g_hc05, rx_buffer))
+        if (HC05_Receive_Frame(&hc05, rx_buffer))
         {
             /* Check if new LQR Feedback Gains (K1..K4) were received */
-            if (HC05_Is_LQR_Parameter_New(&g_hc05))
+            if (HC05_Is_LQR_Parameter_New(&hc05))
             {
                 float k1, k2, k3, k4;
-                HC05_Get_LQR_Parameters(&g_hc05, &k1, &k2, &k3, &k4);
-                LQR_Set_Gains(&g_lqr, k1, k2, k3, k4);
+                HC05_Get_LQR_Parameters(&hc05, &k1, &k2, &k3, &k4);
+                LQR_Set_Gains(&lqrController, k1, k2, k3, k4);
             }
 
             /* Check if new Static Equilibrium Balance Setpoint (theta_offset) was received */
-            if (HC05_Is_Setpoint_New(&g_hc05))
+            if (HC05_Is_Setpoint_New(&hc05))
             {
-                g_theta_offset_deg = HC05_Get_Setpoint(&g_hc05);
+                thetaOffset_deg = HC05_Get_Setpoint(&hc05);
             }
 
             /* Check if new Motion Direction Command was received */
-            if (HC05_Is_Direction_New(&g_hc05))
+            if (HC05_Is_Direction_New(&hc05))
             {
-                HC05_DirectionCode_t dir = HC05_Get_Direction(&g_hc05);
+                HC05_DirectionCode_t dir = HC05_Get_Direction(&hc05);
                 switch (dir)
                 {
                     case DIR_FORWARD:
-                        g_lqr.vel_ref = DRIVE_VELOCITY_TARGET;
-                        g_steering_voltage = 0.0f;
+                        lqrController.vel_ref = DRIVE_VELOCITY_TARGET;
+                        steering_voltage = 0.0f;
                         break;
 
                     case DIR_REVERSED:
-                        g_lqr.vel_ref = -DRIVE_VELOCITY_TARGET;
-                        g_steering_voltage = 0.0f;
+                        lqrController.vel_ref = -DRIVE_VELOCITY_TARGET;
+                        steering_voltage = 0.0f;
                         break;
 
                     case DIR_LEFT:
-                        g_lqr.vel_ref = 0.0f;
-                        g_steering_voltage = -STEERING_VOLTAGE_STEP;
+                        lqrController.vel_ref = 0.0f;
+                        steering_voltage = -STEERING_VOLTAGE_STEP;
                         break;
 
                     case DIR_RIGHT:
-                        g_lqr.vel_ref = 0.0f;
-                        g_steering_voltage = STEERING_VOLTAGE_STEP;
+                        lqrController.vel_ref = 0.0f;
+                        steering_voltage = STEERING_VOLTAGE_STEP;
                         break;
 
                     case DIR_NONE:
                     default:
-                        g_lqr.vel_ref = 0.0f;
-                        g_steering_voltage = 0.0f;
+                        lqrController.vel_ref = 0.0f;
+                        steering_voltage = 0.0f;
                         /* Lock current chassis position to eliminate residual drift */
-                        g_lqr.pos_ref = Motor_Get_Chassis_Position() * 0.001f;
+                        lqrController.pos_ref = Motor_Get_Chassis_Position() * 0.001f;
                         break;
                 }
             }
         }
 
         /* -----------------------------------------------------------------
-         * 2. Transmit IMU Telemetry to PC (hc05_fast_plotter.py)
+         * 2. Transmit Response Telemetry to PC (hc05_fast_plotter.py)
          * ----------------------------------------------------------------- */
-        if (g_telemetry_flag)
+        if (telemetry_flag)
         {
-            g_telemetry_flag = 0;
-            HC05_Send_IMU_Frame(&g_hc05,
-                                g_theta_offset_deg,
-                                g_pitch_deg,
-                                g_mpu6050.ScaledData.Accel_X,
-                                g_mpu6050.ScaledData.Accel_Y,
-                                g_mpu6050.ScaledData.Accel_Z,
-                                g_mpu6050.ScaledData.Gyro_X,
-                                g_mpu6050.ScaledData.Gyro_Y,
-                                g_mpu6050.ScaledData.Gyro_Z);
+            telemetry_flag = 0;
+            HC05_Send_Response_Frame(&hc05,
+                                     thetaOffset_deg,
+                                     chassisPos_m,
+                                     chassisVel_m_s,
+                                     pitch_deg,
+                                     gyroY_dps,
+                                     voltage_va);
         }
     }
 }
@@ -290,15 +293,18 @@ static int32_t Voltage_To_PWM(float voltage, float deadband)
     }
 
     /* Linear voltage-to-duty scaling: (V / Vbat) * ARR */
-    float duty = (fabsf(voltage) / BATTERY_VOLTAGE) * (float)PWM_MAX_ARR;
+    float duty = (fabsf(voltage) / BATTERY_VOLTAGE) * (float)MOTOR_PWM_MAX_ARR;
 
     /* Add deadband compensation to overcome mechanical stiction */
-    duty += deadband;
+	if (fabs(duty) < deadband)
+	{
+		duty = deadband;
+	}
 
     /* Saturation clamping */
-    if (duty > (float)PWM_MAX_ARR)
+    if (duty > (float)MOTOR_PWM_MAX_ARR)
     {
-        duty = (float)PWM_MAX_ARR;
+        duty = (float)MOTOR_PWM_MAX_ARR;
     }
 
     int32_t pwm = (int32_t)duty;
@@ -310,7 +316,7 @@ static int32_t Voltage_To_PWM(float voltage, float deadband)
  * ========================================================================= */
 
 /**
- * @brief  TIM2 Interrupt Handler - Executes LQR Balancing Control Loop at 200 Hz.
+ * @brief  TIM2 Interrupt Handler - Executes LQR Balancing Control Loop at 100 Hz.
  *         Configured with highest NVIC priority (Level 0).
  */
 void TIM2_IRQHandler(void)
@@ -322,67 +328,111 @@ void TIM2_IRQHandler(void)
         TIM2->SR &= ~TIM_SR_UIF;
 
         /* 1. Read MPU-6050 Scaled Sensor Data */
-        if (MPU6050_ReadScaledData(&g_mpu6050) == MPU6050_OK)
+        if (MPU6050_ReadScaledData(&imu) == MPU6050_OK)
         {
-            float ax = g_mpu6050.ScaledData.Accel_X;
-            float ay = g_mpu6050.ScaledData.Accel_Y;
-            float az = g_mpu6050.ScaledData.Accel_Z;
-            float gy = g_mpu6050.ScaledData.Gyro_Y;
+            float ax = imu.ScaledData.Accel_X;
+            float ay = imu.ScaledData.Accel_Y;
+            float az = imu.ScaledData.Accel_Z;
+            float gy = imu.ScaledData.Gyro_Y;
 
             /* Compute raw pitch from accelerometer: atan2(-ax, az) */
             float accel_pitch = atan2f(-ax, az) * RAD_TO_DEG;
 
             /* Fuse accelerometer and gyroscope with Kalman filter */
-            g_pitch_deg  = Kalman_GetAngle(&g_kalman, accel_pitch, gy, CONTROL_LOOP_DT);
-            g_gyro_y_dps = gy;
+            pitch_deg  = Kalman_GetAngle(&kalmanFilter, accel_pitch, gy, CONTROL_LOOP_DT);
+            gyroY_dps = Kalman_GetRate(&kalmanFilter);
         }
+		else
+			return;
 
-        /* 2. Update Wheel Encoders and Read Chassis Linear States */
-        Motor_Encoder_Update();
-        float pos_m   = Motor_Get_Chassis_Position() * 0.001f;                              // mm -> m
-        float vel_m_s = Motor_Get_Chassis_Linear_Velocity(CONTROL_LOOP_DT) * 0.001f;        // mm/s -> m/s
+        /* 2. Safety Failsafe Guard (Tilt / Fallen Angle Protection) */
+        float pitch_error_deg = pitch_deg - thetaOffset_deg;
+        static uint16_t s_stable_ticks = 0;
 
-        /* 3. Safety Failsafe Guard (Tilt / Fallen Angle Protection) */
-        float pitch_error_deg = g_pitch_deg - g_theta_offset_deg;
-
-        if (fabsf(pitch_error_deg) > FALLEN_ANGLE_LIMIT_DEG)
+        if (fabsf(pitch_error_deg) > ROBOT_FALLEN_ANGLE_DEG)
         {
-            /* Robot fell over or was picked up: stop motors and turn off LED immediately */
-            if (g_robot_enabled)
+            /* Robot fell over or was picked up: stop motors and turn off LED */
+            if (robotStateEnabled)
             {
-                g_robot_enabled = false;
+                robotStateEnabled = false;
                 TB6612_Coast();
-                Motor_Encoder_Reset();
-                g_lqr.pos_ref = 0.0f;
-                LED_BUILTIN_OFF();  /* LED BuiltIn is OFF when the robot falls over. Keep it off until the robot is upright again.*/
+                LED_BUILTIN_OFF();  /* LED BuiltIn is OFF when the robot falls over */
             }
-        }
-        else if (!g_robot_enabled && fabsf(pitch_error_deg) < RECOVERY_ANGLE_LIMIT_DEG)
-        {
-            /* Robot placed back to upright position: re-engage balancing and turn on LED */
-            g_robot_enabled = true;
+
+            /* Reset 2-second stability countdown */
+            s_stable_ticks = 0;
+
+            /* Continuously clear and hold position & velocity states at zero while fallen */
             Motor_Encoder_Reset();
-            g_lqr.pos_ref = 0.0f;
-            LED_BUILTIN_ON();       /* LED BuiltIn is ON when robot operates normally*/
+            chassisPos_m    = 0.0f;
+            chassisVel_m_s  = 0.0f;
+            voltage_va       = 0.0f;
+            steering_voltage = 0.0f;
+            lqrController.pos_ref      = 0.0f;
+            lqrController.vel_ref      = 0.0f;  /* Clear target velocity to prevent sudden launch on upright */
+        }
+        else if (!robotStateEnabled)
+        {
+            /* Check if robot is placed within the stable recovery window [-10°, 10°] */
+            if (fabsf(pitch_error_deg) <= ROBOT_RECOVERY_ANGLE_DEG)
+            {
+                s_stable_ticks++;
+                if (s_stable_ticks >= ROBOT_STABLE_TICKS)
+                {
+                    /* Robot placed upright and held stably for 2.0 seconds: engage balancing cleanly */
+                    robotStateEnabled = true;
+                    s_stable_ticks  = 0;
+
+                    Motor_Encoder_Reset();
+                    chassisPos_m    = 0.0f;
+                    chassisVel_m_s  = 0.0f;
+                    voltage_va       = 0.0f;
+                    steering_voltage = 0.0f;
+                    lqrController.pos_ref      = 0.0f;
+                    lqrController.vel_ref      = 0.0f;
+                    LED_BUILTIN_ON();       /* LED BuiltIn is ON when robot operates normally */
+                }
+            }
+            else
+            {
+                /* Angle drifted outside [-10°, 10°] before 2s: reset countdown */
+                s_stable_ticks = 0;
+            }
+
+            /* While waiting for 2s stabilization, continuously hold encoders & states at 0 */
+            Motor_Encoder_Reset();
+            chassisPos_m    = 0.0f;
+            chassisVel_m_s  = 0.0f;
+            voltage_va       = 0.0f;
+            steering_voltage = 0.0f;
+            TB6612_Short_Brake();
         }
 
-        /* 4. Compute and Apply LQR Actuation */
-        if (g_robot_enabled)
+        /* 3. Compute and Apply LQR Actuation */
+        if (robotStateEnabled)
         {
+			/* Update Wheel Encoders and Read Chassis Linear States */
+			Motor_Encoder_Update();
+			float pos_m   = Motor_Get_Chassis_Position() * 0.001f;                              // mm -> m
+			float vel_m_s = Motor_Get_Chassis_Linear_Velocity(CONTROL_LOOP_DT) * 0.001f;        // mm/s -> m/s
+			chassisPos_m   = pos_m;
+			chassisVel_m_s = vel_m_s;
+			
             /* Convert angle and angular velocity to standard SI units */
             float theta_rad = pitch_error_deg * DEG_TO_RAD;
-            float omega_rad = g_gyro_y_dps * DEG_TO_RAD;
+            float omega_rad = gyroY_dps * DEG_TO_RAD;
 
             /* Compute baseline balance voltage Va (Volts) */
-            float v_bal = LQR_Compute(&g_lqr, pos_m, vel_m_s, theta_rad, omega_rad);
+            float v_bal = LQR_Compute(&lqrController, pos_m, vel_m_s, theta_rad, omega_rad);
+            voltage_va = v_bal;
 
             /* Differential steering mixer */
-            float v_left  = v_bal + g_steering_voltage;
-            float v_right = v_bal - g_steering_voltage;
+            float v_left  = v_bal + steering_voltage;
+            float v_right = v_bal - steering_voltage;
 
             /* Convert output voltage to PWM compare values */
-            int32_t pwm_left  = Voltage_To_PWM(v_left,  g_lqr.deadband_pwm);
-            int32_t pwm_right = Voltage_To_PWM(v_right, g_lqr.deadband_pwm);
+            int32_t pwm_left  = Voltage_To_PWM(v_left,  lqrController.deadband_pwm);
+            int32_t pwm_right = Voltage_To_PWM(v_right, lqrController.deadband_pwm);
 
             /* Drive motors via TB6612 H-bridge */
             TB6612_Control_Motors(pwm_left, pwm_right);
@@ -390,6 +440,7 @@ void TIM2_IRQHandler(void)
         else
         {
             TB6612_Coast();
+            voltage_va = 0.0f;
         }
 
         /* 5. Decimate Telemetry Flag for Background Loop */
@@ -397,7 +448,7 @@ void TIM2_IRQHandler(void)
         if (telemetry_div >= TELEMETRY_DECIMATION)
         {
             telemetry_div = 0;
-            g_telemetry_flag = 1;
+            telemetry_flag = 1;
         }
     }
 }
@@ -407,7 +458,7 @@ void TIM2_IRQHandler(void)
  */
 void USART2_IRQHandler(void)
 {
-    HC05_IRQ_Handler(&g_hc05);
+    HC05_IRQ_Handler(&hc05);
 }
 
 /**
@@ -415,7 +466,7 @@ void USART2_IRQHandler(void)
  */
 void DMA1_Stream6_IRQHandler(void)
 {
-    HC05_TX_DMA_IRQHandler(&g_hc05);
+    HC05_TX_DMA_IRQHandler(&hc05);
 }
 
 /**
@@ -425,6 +476,6 @@ void DMA1_Stream6_IRQHandler(void)
 /*
 void DMA1_Stream5_IRQHandler(void)
 {
-    HC05_RX_DMA_IRQHandler(&g_hc05);
+    HC05_RX_DMA_IRQHandler(&hc05);
 }
 */

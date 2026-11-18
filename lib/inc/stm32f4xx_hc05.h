@@ -147,19 +147,34 @@ uint8_t HC05_Send_ACK_Frame(HC05_Device_t* dev, uint8_t isOk);
 /**
  * @brief   Send an IMU data frame.
  * @details Formats and sends Pitch, Roll, Accelerometer, and Gyroscope data.
- *          The frame format is: "IMU:pitch,roll,ax,ay,az,gx,gy,gz\r\n"
- * @param   dev   Pointer to HC05_Device_t instance.
- * @param   pitch Pitch angle (float).
- * @param   roll  Roll angle (float).
- * @param   ax    Accelerometer X-axis value (float).
- * @param   ay    Accelerometer Y-axis value (float).
- * @param   az    Accelerometer Z-axis value (float).
- * @param   gx    Gyroscope X-axis value (float).
- * @param   gy    Gyroscope Y-axis value (float).
- * @param   gz    Gyroscope Z-axis value (float).
+ *          The frame format is: "IMU:targetAngle,pitch,ax,ay,az,gx,gy,gz\r\n"
+ * @param   dev         Pointer to HC05_Device_t instance.
+ * @param   targetAngle Target equilibrium angle (float).
+ * @param   pitch       Pitch angle (float).
+ * @param   ax          Accelerometer X-axis value (float).
+ * @param   ay          Accelerometer Y-axis value (float).
+ * @param   az          Accelerometer Z-axis value (float).
+ * @param   gx          Gyroscope X-axis value (float).
+ * @param   gy          Gyroscope Y-axis value (float).
+ * @param   gz          Gyroscope Z-axis value (float).
  * @retval  uint8_t The number of bytes successfully transmitted.
  */
 uint8_t HC05_Send_IMU_Frame(HC05_Device_t* dev, float targetAngle, float pitch, float ax, float ay, float az, float gx, float gy, float gz);
+
+/**
+ * @brief   Send a Response/State data frame for analysis and logging.
+ * @details Formats and sends Setpoint, Displacement x, Velocity x_dot, Pitch theta, Pitch Rate theta_dot, and Voltage Va.
+ *          The frame format is: "RESP:setpoint,x,x_dot,theta,theta_dot,Va\r\n"
+ * @param   dev       Pointer to HC05_Device_t instance.
+ * @param   setpoint  Target angle for balancing (degrees).
+ * @param   x         Chassis linear position/displacement (meters).
+ * @param   x_dot     Chassis linear velocity (m/s).
+ * @param   theta     Actual pitch angle (degrees).
+ * @param   theta_dot Actual pitch angular velocity (°/s).
+ * @param   Va        Motor balance control voltage (Volts).
+ * @retval  uint8_t The number of bytes successfully transmitted.
+ */
+uint8_t HC05_Send_Response_Frame(HC05_Device_t* dev, float setpoint, float x, float x_dot, float theta, float theta_dot, float Va);
 
 /**
  * @brief   Send a raw AT command to the HC-05 module.

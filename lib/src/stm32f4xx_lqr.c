@@ -14,17 +14,35 @@ void LQR_Init(LQR_t* lqr)
     }
 
     /* Nominal gains calculated from Matlab scripts (lqr_controller.m) */
-    lqr->K1 = -7.0711f;
-    lqr->K2 = -27.9670f;
-    lqr->K3 = -40.3837f;
-    lqr->K4 = -3.5627f;
+	// K1 = [-7.0711  -27.9670  -40.3837   -3.5627] 		
+	// -> Initital tuning: The robot is able to maintain balance, but it still exhibits oscillations and slight drifting
+	
+	// K2 = [-7.0711  -40.2567  -40.384    -2.756]  		
+	// -> With the updated K matrix values, the robot balances stably and avoids major drift 
+	// (staying within ~3.6 cm), though it still exhibits noticeable oscillation
+	// K3 = K2 / 2.4 = [-2.9463  -33.4328 -41.8178 -0.654375] 
+	// -> The robot behaves similarly to when using the K2 matrix values. In addition, an added  
+	// drawback is that it cannot return to its original position after being pushed
+	
+	// K4 = K2 / 2.4 = [-2.9463  -16.773625 -16.826667 	-0.654375] 
+	// K5 = [-7.0711  -33.4328 -41.8178 -0.5627f], deadband_pwm = 0
+	// K6 = [-9.2116  -23.9578  -27.1929   -2.9783], deadband_pwm = 130
+	
+	// K7 = [-7.0711  -40.2567  -40.384    -0.5627], deadband_pwm = 0, setpoint = 0.54
+	// Advantage: The robot maintains stable balance and can return to its original position when subjected to an external force.
+	// Drawback: It still oscillates within ±1° around the setpoint of 1.00°.
+	// -> Take K7 matrix values as optimal gain for closed-loop control system.
+    lqr->K1 = -7.5711f;
+    lqr->K2 = -33.4328f;
+    lqr->K3 = -41.8178f;
+    lqr->K4 = -0.5627f;
 
     lqr->pos_ref   = 0.0f;
     lqr->vel_ref   = 0.0f;
     lqr->theta_ref = 0.0f;
 
     lqr->max_voltage  = 12.0f;
-    lqr->deadband_pwm = 200.0f; /* ~10% of 2000 ARR */
+    lqr->deadband_pwm = 80.0f; /* ~10% of 2000 ARR */
 }
 
 void LQR_Set_Gains(LQR_t* lqr, float k1, float k2, float k3, float k4)

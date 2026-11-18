@@ -42,6 +42,10 @@ void Kalman_Init(Kalman_t *k) {
     k->Q_angle   = 0.0005f;
     k->Q_bias    = 0.008f;
     k->R_measure = 1.5f;
+	
+	// k->Q_angle   = 0.0001f;
+    // k->Q_bias    = 0.0008f;
+    // k->R_measure = 1.5f;
 
 	/* Two states: angle, bias */
 	// x =  [k->angle, k->bias]

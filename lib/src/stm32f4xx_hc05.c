@@ -238,7 +238,7 @@ void HC05_Init(HC05_Device_t* dev, USART_Handle_t* usartConfig)
     dev->setpoint.value = 0.0f;
     dev->setpoint.isNew = 0;
     memset(dev->rxBuffer, 0, sizeof(dev->rxBuffer));
-    USART_Read_Until_Idle_DMA(&dev->usart, (uint8_t*)dev->rxBuffer, HC05_RX_BUFFER_SIZE);
+    USART_Read_Until_Idle_IT(&dev->usart, (uint8_t*)dev->rxBuffer, HC05_RX_BUFFER_SIZE);
 }
 
 uint8_t HC05_Send_ACK_Frame(HC05_Device_t* dev, uint8_t isOk)
@@ -274,6 +274,32 @@ uint8_t HC05_Send_IMU_Frame(HC05_Device_t* dev, float targetAngle, float pitch, 
 
     uint8_t state = 0;
     int len = snprintf(dev->txBuffer, (size_t)HC05_TX_BUFFER_SIZE, "IMU:%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\r\n", targetAngle, pitch, ax, ay, az, gx, gy, gz);
+    
+    if (len > 0 && (uint32_t)len < HC05_TX_BUFFER_SIZE)
+    {
+        USART_Write_DMA(&dev->usart, (uint8_t*)dev->txBuffer, (uint32_t)len);
+        state = (uint8_t)len;
+    }
+    
+    return state;
+}
+
+uint8_t HC05_Send_Response_Frame(HC05_Device_t* dev, float setpoint, float x, float x_dot, float theta, float theta_dot, float Va)
+{
+    if (dev == NULL)
+    {
+        return 0;
+    }
+
+    // Non-blocking DMA: If previous DMA transmission is still ongoing, skip this frame
+    // to prevent buffer corruption and eliminate CPU blocking
+    if (USART_Get_State(&dev->usart, USART_TX_MODE) == USART_STATE_BUSY)
+    {
+        return 0;
+    }
+
+    uint8_t state = 0;
+    int len = snprintf(dev->txBuffer, (size_t)HC05_TX_BUFFER_SIZE, "RESP:%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\r\n", setpoint, x, x_dot, theta, theta_dot, Va);
     
     if (len > 0 && (uint32_t)len < HC05_TX_BUFFER_SIZE)
     {
@@ -437,7 +463,7 @@ void HC05_IRQ_Handler(HC05_Device_t* dev)
         
         // 2. Clear buffer and re-arm reception for the next incoming frame
         memset(dev->rxBuffer, 0, sizeof(dev->rxBuffer));
-        USART_Read_Until_Idle_DMA(&dev->usart, (uint8_t*)dev->rxBuffer, HC05_RX_BUFFER_SIZE);
+        USART_Read_Until_Idle_IT(&dev->usart, (uint8_t*)dev->rxBuffer, HC05_RX_BUFFER_SIZE);
     }
 }
 
