@@ -24,72 +24,9 @@ static void HC05_Parse_Frame(HC05_Device_t* dev, uint8_t* buffer)
         return;
     }
 
-    // Case 1: Receive message as Kp, Ki, Kd parameters for 3 PID loops
-    // Formats:
-    // - Balance:  "BAL:Kp=35.0\r\n", "BAL:Ki=0.0\r\n", "BAL:Kd=1.2\r\n"
-    // - Velocity: "VEL:Kp=0.15\r\n", "VEL:Ki=0.05\r\n", "VEL:Kd=0.0\r\n"
-    // - Steering: "STR:Kp=1.50\r\n", "STR:Ki=0.0\r\n", "STR:Kd=0.1\r\n"
-    // - Legacy:   "PID:Kp=35.0\r\n" (default to Balance)
-    HC05_PID_Target_t target = PID_TARGET_NONE;
-    char* paramStr = NULL;
-
-    if (strncmp((char*)buffer, "BAL:K", 5) == 0)
-    {
-        target = PID_TARGET_BALANCE;
-        paramStr = (char*)buffer + 4;
-    }
-    else if (strncmp((char*)buffer, "VEL:K", 5) == 0)
-    {
-        target = PID_TARGET_VELOCITY;
-        paramStr = (char*)buffer + 4;
-    }
-    else if (strncmp((char*)buffer, "STR:K", 5) == 0)
-    {
-        target = PID_TARGET_STEERING;
-        paramStr = (char*)buffer + 4;
-    }
-    else if (strncmp((char*)buffer, "PID:K", 5) == 0)
-    {
-        target = PID_TARGET_BALANCE;
-        paramStr = (char*)buffer + 4;
-    }
-
-    if (target != PID_TARGET_NONE && paramStr != NULL)
-    {
-        uint8_t parseSuccess = 0;
-        if (paramStr[2] == '=')
-        {
-            float val = (float)atof(paramStr + 3);
-            char type = paramStr[1];
-            if (type == 'p' || type == 'P')
-            {
-                dev->pid.Kp = val;
-                dev->pid.target = target;
-                dev->pid.isNew = 1;
-                parseSuccess = 1;
-            }
-            else if (type == 'i' || type == 'I')
-            {
-                dev->pid.Ki = val;
-                dev->pid.target = target;
-                dev->pid.isNew = 1;
-                parseSuccess = 1;
-            }
-            else if (type == 'd' || type == 'D')
-            {
-                dev->pid.Kd = val;
-                dev->pid.target = target;
-                dev->pid.isNew = 1;
-                parseSuccess = 1;
-            }
-        }
-
-        // Send feedback to computer 
-        HC05_Send_ACK_Frame(dev, parseSuccess);
-    }
-    // Case 1.2: Receive message as LQR parameters (K1, K2, K3, K4)
+    // Case 1: Receive message as LQR parameters (K1, K2, K3, K4)
     // Formats: "LQR:K1=-7.071\r\n", "LQR:K2=-27.967\r\n", "LQR:K3=-40.384\r\n", "LQR:K4=-3.563\r\n"
-    else if (strncmp((char*)buffer, "LQR:K", 5) == 0)
+    if (strncmp((char*)buffer, "LQR:K", 5) == 0)
     {
         char* p = (char*)buffer + 5;
         char idx = p[0];
@@ -114,38 +51,7 @@ static void HC05_Parse_Frame(HC05_Device_t* dev, uint8_t* buffer)
             }
         }
     }
-    // Case 2: Computer sends direction for robot
-    // Format: "DIR:FORWARD", "DIR:REVERSED", "DIR:LEFT", "DIR:RIGHT", or "DIR:F", "DIR:1", etc.
-    else if (strncmp((char*)buffer, "DIR:", 4) == 0)
-    {
-        char* d = (char*)buffer + 4;
-        if (strncmp(d, "FORWARD", 7) == 0 || d[0] == 'F' || d[0] == 'f' || d[0] == '1')
-        {
-            dev->direction.current = DIR_FORWARD;
-            dev->direction.isNew = 1;
-        }
-        else if (strncmp(d, "REVERSED", 8) == 0 || strncmp(d, "BACKWARD", 8) == 0 || d[0] == 'B' || d[0] == 'b' || d[0] == '2')
-        {
-            dev->direction.current = DIR_REVERSED;
-            dev->direction.isNew = 1;
-        }
-        else if (strncmp(d, "LEFT", 4) == 0 || d[0] == 'L' || d[0] == 'l' || d[0] == '3')
-        {
-            dev->direction.current = DIR_LEFT;
-            dev->direction.isNew = 1;
-        }
-        else if (strncmp(d, "RIGHT", 5) == 0 || d[0] == 'R' || d[0] == 'r' || d[0] == '4')
-        {
-            dev->direction.current = DIR_RIGHT;
-            dev->direction.isNew = 1;
-        }
-        else
-        {
-            dev->direction.current = DIR_NONE;
-            dev->direction.isNew = 1;
-        }
-    }
-    // Case 3: Computer sends a new balance setpoint angle
+    // Case 2: Computer sends a new balance setpoint angle
     // Format: "SET:1.056\r\n"  (setpoint in degrees, range [-10.0, +10.0])
     else if (strncmp((char*)buffer, "SET:", 4) == 0)
     {
@@ -161,6 +67,28 @@ static void HC05_Parse_Frame(HC05_Device_t* dev, uint8_t* buffer)
         else
         {
             HC05_Send_ACK_Frame(dev, 0);
+        }
+    }
+    // Case 3: Proportional control commands from the joystick
+    // Format: "J:75,-40\r\n" (velPercent = 75, turnPercent = -40)
+    else if (strncmp((char*)buffer, "J:", 2) == 0)
+    {
+        char* p = (char*)buffer + 2;
+        int vel = atoi(p);
+        p = strchr(p, ',');
+        if (p != NULL)
+        {
+            int turn = atoi(p + 1);
+
+            // Validate range to guard against corrupted frames
+            if (vel > 100)  vel = 100;
+            if (vel < -100) vel = -100;
+            if (turn > 100)  turn = 100;
+            if (turn < -100) turn = -100;
+
+            dev->joystick.velPercent  = (int8_t)vel;
+            dev->joystick.turnPercent = (int8_t)turn;
+            dev->joystick.isNew = 1;
         }
     }
 }
@@ -226,10 +154,9 @@ void HC05_Init(HC05_Device_t* dev, USART_Handle_t* usartConfig)
     dev->queue.head = 0;
     dev->queue.tail = 0;
     dev->queue.count = 0;
-    dev->direction.current = DIR_NONE;
-    dev->direction.isNew = 0;
-    dev->pid.isNew = 0;
-    dev->pid.target = PID_TARGET_NONE;
+    dev->joystick.velPercent = 0;
+    dev->joystick.turnPercent = 0;
+    dev->joystick.isNew = 0;
     dev->lqr.K1 = 0.0f;
     dev->lqr.K2 = 0.0f;
     dev->lqr.K3 = 0.0f;
@@ -322,68 +249,15 @@ uint8_t HC05_Receive_Frame(HC05_Device_t* dev, uint8_t* buffer)
 
     if (Queue_Pop_Cmd(&dev->queue, target) == true)
     {
-        dev->pid.isNew = 0;
-        dev->pid.target = PID_TARGET_NONE;
-        dev->direction.isNew = 0;
+        dev->lqr.isNew = 0;
         dev->setpoint.isNew = 0;
+        dev->joystick.isNew = 0;
 
         HC05_Parse_Frame(dev, (uint8_t*)target);
         return true;
     }
 
     return false;
-}
-
-void HC05_Get_Tuning_Parameters(HC05_Device_t* dev, float* Kp, float* Ki, float* Kd)
-{
-    if (dev == NULL)
-    {
-        return;
-    }
-
-    if (Kp != NULL)
-    {
-        *Kp = dev->pid.Kp;
-    }
-    if (Ki != NULL)
-    {
-        *Ki = dev->pid.Ki;
-    }
-    if (Kd != NULL)
-    {
-        *Kd = dev->pid.Kd;
-    }
-    dev->pid.isNew = 0;
-    dev->pid.target = PID_TARGET_NONE;
-}
-
-HC05_PID_Target_t HC05_Get_PID_Target(HC05_Device_t* dev)
-{
-    if (dev == NULL)
-    {
-        return PID_TARGET_NONE;
-    }
-    return dev->pid.target;
-}
-
-HC05_DirectionCode_t HC05_Get_Direction(HC05_Device_t* dev)
-{
-    if (dev == NULL)
-    {
-        return DIR_NONE;
-    }
-
-    dev->direction.isNew = 0;
-    return dev->direction.current;
-}
-
-uint8_t HC05_Is_Parameter_New(HC05_Device_t* dev)
-{
-    if (dev == NULL)
-    {
-        return 0;
-    }
-    return dev->pid.isNew;
 }
 
 void HC05_Get_LQR_Parameters(HC05_Device_t* dev, float* K1, float* K2, float* K3, float* K4)
@@ -410,13 +284,31 @@ uint8_t HC05_Is_LQR_Parameter_New(HC05_Device_t* dev)
     return dev->lqr.isNew;
 }
 
-uint8_t HC05_Is_Direction_New(HC05_Device_t* dev)
+uint8_t HC05_Is_Joystick_New(HC05_Device_t* dev)
 {
     if (dev == NULL)
     {
         return 0;
     }
-    return dev->direction.isNew;
+    return dev->joystick.isNew;
+}
+
+void HC05_Get_Joystick(HC05_Device_t* dev, int8_t* velPercent, int8_t* turnPercent)
+{
+    if (dev == NULL)
+    {
+        return;
+    }
+
+    if (velPercent != NULL)
+    {
+        *velPercent = dev->joystick.velPercent;
+    }
+    if (turnPercent != NULL)
+    {
+        *turnPercent = dev->joystick.turnPercent;
+    }
+    dev->joystick.isNew = 0;
 }
 
 uint8_t HC05_Is_Setpoint_New(HC05_Device_t* dev)
@@ -455,13 +347,41 @@ void HC05_IRQ_Handler(HC05_Device_t* dev)
     // When a frame transfer completes (IDLE line detected), state transitions from BUSY to IDLE
     if (prevState && currState)
     {
-        // 1. Push received string into queue if not empty
-        if (dev->rxBuffer[0] != '\0')
+        // Static buffer stores the frame segments that don't terminate with '\n' character among IDLE events 
+        static char lineBuf[CMD_MAX_LEN];
+        static uint8_t lineIdx = 0;
+
+        for (uint32_t i = 0; i < HC05_RX_BUFFER_SIZE && dev->rxBuffer[i] != '\0'; i++)
         {
-            Queue_Push_Cmd(&dev->queue, dev->rxBuffer);
+            char c = dev->rxBuffer[i];
+
+            if (c == '\n')
+            {
+                // Frame terminator detected -> Pack the data and push it to the queue
+                if (lineIdx > 0)
+                {
+                    lineBuf[lineIdx] = '\0';
+                    Queue_Push_Cmd(&dev->queue, lineBuf);
+                    lineIdx = 0;
+                }
+            }
+            else if (c != '\r')
+            {
+                // Accumulate each character into lineBuf (ignore '\r') 
+                if (lineIdx < (CMD_MAX_LEN - 1))
+                {
+                    lineBuf[lineIdx++] = c;
+                }
+                else
+                {
+                   
+                    // Avoid buffer overflow if a long invalid string contains no '\n' 
+                    lineIdx = 0;
+                }
+            }
         }
         
-        // 2. Clear buffer and re-arm reception for the next incoming frame
+        // Clear the hardware RX buffer and enable the next reception
         memset(dev->rxBuffer, 0, sizeof(dev->rxBuffer));
         USART_Read_Until_Idle_IT(&dev->usart, (uint8_t*)dev->rxBuffer, HC05_RX_BUFFER_SIZE);
     }

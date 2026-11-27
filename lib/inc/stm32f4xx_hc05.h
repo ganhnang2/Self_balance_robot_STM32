@@ -15,11 +15,9 @@
  *              Format: `{Header}:{Data}\r\n`
  *              
  *              1. PC -> STM32 (Commands received):
- *                 - PID values: `PID:Kp,Ki,Kd` (e.g., "PID:12.67,1.05,7.56")
- *				   - Kp value: "PID:Kp=5.670"
- *                 - Ki value: "PID:Ki=5.670"
- *				   - Kd value: "PID:Kd=5.670"
- *                 - Setpoint: "SET:1.056" (balance setpoint angle in degrees)
+ *                 - LQR gains: "LQR:K1=-7.071\r\n", "LQR:K2=-27.967\r\n", etc.
+ *                 - Setpoint:  "SET:1.056\r\n" (balance setpoint angle in degrees)
+ *                 - Joystick:  "J:vel,turn\r\n" (e.g. "J:75,-40\r\n", range [-100, 100])
  *              2. STM32 -> PC (Data transmitted):
  *                 - IMU data: `IMU:Pitch,Roll,Ax,Ay,Az,Gx,Gy,Gz`
  *                   (e.g., "IMU:67.800,20.560,0.680,0.340,0.000,6.780,-9.560,-4.340\r\n")
@@ -48,39 +46,13 @@
  * @brief  Maximum size of the RX buffer (bytes)
  * @note   Used for receiving data from HC-05
  */
-#define HC05_RX_BUFFER_SIZE     20U
+#define HC05_RX_BUFFER_SIZE     100U
 
 /** 
  * @brief  Maximum size of the TX buffer (bytes)
  * @note   Used for transmitting data to HC-05
  */
 #define HC05_TX_BUFFER_SIZE     128U
-
-/* ==================== HC-05 Direction Enumeration ==================== */
-typedef enum {
-    DIR_NONE        = 0,
-    DIR_FORWARD     = 1,
-    DIR_REVERSED    = 2,
-    DIR_LEFT        = 3,
-    DIR_RIGHT       = 4
-} HC05_DirectionCode_t;
-
-/* ==================== PID Target Loop Enumeration ==================== */
-typedef enum {
-    PID_TARGET_NONE     = 0,
-    PID_TARGET_BALANCE  = 1,
-    PID_TARGET_VELOCITY = 2,
-    PID_TARGET_STEERING = 3
-} HC05_PID_Target_t;
-
-/* ==================== HC-05 Structure Definitions ==================== */
-typedef struct {
-    float             Kp;
-    float             Ki;
-    float             Kd;
-    HC05_PID_Target_t target;     /*!< Target loop: PID_TARGET_NONE, PID_TARGET_BALANCE, etc. */
-    uint8_t           isNew;
-} HC05_PID_t;
 
 /* ==================== LQR Structure Definitions ==================== */
 typedef struct {
@@ -92,9 +64,10 @@ typedef struct {
 } HC05_LQR_t;
 
 typedef struct {
-    HC05_DirectionCode_t current;
-    uint8_t              isNew;
-} HC05_Direction_t;
+    int8_t  velPercent;   /*!< Forward/backward velocity percentage [-100, 100]. */
+    int8_t  turnPercent;  /*!< Angular velocity percentage [-100, 100]. */
+    uint8_t isNew;        /*!< Flag: 1 = new control commands received, not yet consumed */
+} HC05_Controller_t;
 
 typedef struct {
     float   value;  /*!< Setpoint angle received from PC (degrees) */
@@ -102,14 +75,13 @@ typedef struct {
 } HC05_Setpoint_t;
 
 typedef struct {
-    USART_Handle_t   usart;
-    CommandQueue_t   queue;
-    char             txBuffer[HC05_TX_BUFFER_SIZE];
-    char             rxBuffer[HC05_RX_BUFFER_SIZE];
-    HC05_PID_t       pid;
-    HC05_LQR_t       lqr;
-    HC05_Direction_t direction;
-    HC05_Setpoint_t  setpoint;
+    USART_Handle_t    usart;
+    CommandQueue_t    queue;
+    char              txBuffer[HC05_TX_BUFFER_SIZE];
+    char              rxBuffer[HC05_RX_BUFFER_SIZE];
+    HC05_LQR_t        lqr;
+    HC05_Setpoint_t   setpoint;
+    HC05_Controller_t joystick;
 } HC05_Device_t;
 
 /**
@@ -187,42 +159,6 @@ uint8_t HC05_Send_Response_Frame(HC05_Device_t* dev, float setpoint, float x, fl
 void HC05_Send_AT_Command(HC05_Device_t* dev, const char* cmd);
 
 /**
- * @brief   Get the latest received PID tuning parameters.
- * @details Copies the stored Kp, Ki, and Kd values into the provided pointers
- *          and clears the new parameter flag.
- * @param   dev Pointer to HC05_Device_t instance.
- * @param   Kp  Pointer to store the Kp value (can be NULL).
- * @param   Ki  Pointer to store the Ki value (can be NULL).
- * @param   Kd  Pointer to store the Kd value (can be NULL).
- * @retval  None
- */
-void HC05_Get_Tuning_Parameters(HC05_Device_t* dev, float* Kp, float* Ki, float* Kd);
-
-/**
- * @brief   Get the target PID loop of the latest received parameters.
- * @param   dev Pointer to HC05_Device_t instance.
- * @retval  HC05_PID_Target_t The target loop (PID_TARGET_BALANCE, PID_TARGET_VELOCITY, PID_TARGET_STEERING, or PID_TARGET_NONE).
- */
-HC05_PID_Target_t HC05_Get_PID_Target(HC05_Device_t* dev);
-
-/**
- * @brief   Get the latest robot movement direction command.
- * @details Returns the last decoded direction (DIR_FORWARD, DIR_REVERSED, etc.)
- *          and clears the new direction flag.
- * @param   dev Pointer to HC05_Device_t instance.
- * @retval  HC05_DirectionCode_t The direction code (DIR_FORWARD, DIR_REVERSED, DIR_LEFT, DIR_RIGHT, DIR_NONE).
- */
-HC05_DirectionCode_t HC05_Get_Direction(HC05_Device_t* dev);
-
-/**
- * @brief   Check if new PID tuning parameters have been received.
- * @details Returns 1 if a PID parameter frame was parsed in the last received frame.
- * @param   dev Pointer to HC05_Device_t instance.
- * @retval  uint8_t 1 (true) if new parameters are available, 0 (false) otherwise.
- */
-uint8_t HC05_Is_Parameter_New(HC05_Device_t* dev);
-
-/**
  * @brief   Get the latest received LQR tuning parameters.
  * @details Copies the stored K1, K2, K3, K4 values into the provided pointers
  *          and clears the new parameter flag.
@@ -244,12 +180,22 @@ void HC05_Get_LQR_Parameters(HC05_Device_t* dev, float* K1, float* K2, float* K3
 uint8_t HC05_Is_LQR_Parameter_New(HC05_Device_t* dev);
 
 /**
- * @brief   Check if a new direction command has been received.
- * @details Returns 1 if a direction command frame was parsed in the last received frame.
+ * @brief   Check if new joystick control commands have been received.
+ * @details Returns 1 if a joystick command frame was parsed in the last received frame.
  * @param   dev Pointer to HC05_Device_t instance.
- * @retval  uint8_t 1 (true) if a new direction command is available, 0 (false) otherwise.
+ * @retval  uint8_t 1 (true) if new joystick commands are available, 0 otherwise.
  */
-uint8_t HC05_Is_Direction_New(HC05_Device_t* dev);
+uint8_t HC05_Is_Joystick_New(HC05_Device_t* dev);
+
+/**
+ * @brief   Get the latest joystick control commands.
+ * @details Returns stored velocity and steering percentages [-100, 100] and clears the isNew flag.
+ * @param   dev         Pointer to HC05_Device_t instance.
+ * @param   velPercent  Pointer to store forward/backward velocity percentage [-100, 100].
+ * @param   turnPercent Pointer to store turning percentage [-100, 100].
+ * @retval  None
+ */
+void HC05_Get_Joystick(HC05_Device_t* dev, int8_t* velPercent, int8_t* turnPercent);
 
 /**
  * @brief   Check if a new setpoint has been received.

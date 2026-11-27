@@ -1,4 +1,7 @@
 import sys
+import os
+import csv
+from datetime import datetime
 import time
 import asyncio
 import threading
@@ -8,6 +11,10 @@ import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtWidgets
 from bleak import BleakScanner, BleakClient
 
+# ==================== ĐƯỜNG DẪN THƯ MỤC LƯU LOG ==================== #
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LOGS_DIR = os.path.join(BASE_DIR, "data_logs")
+
 # ==================== CẤU HÌNH PHẦN CỨNG HC-05 ==================== #
 TARGET_MAC  = "19:36:B9:1A:5B:79"
 TARGET_NAME = "HC-05"
@@ -15,19 +22,21 @@ SCAN_TIMEOUT = 6.0
 
 # ==================== CẤU HÌNH ĐỒ THỊ VÀ TRUYỀN THÔNG ==================== #
 MAX_POINTS = 500  
-data_q = queue.Queue() # Hàng đợi nhận dữ liệu IMU để vẽ
-tx_queue = queue.Queue() # Hàng đợi gửi lệnh (VD: PID) từ GUI xuống STM32
+data_q = queue.Queue() # Hàng đợi nhận dữ liệu telemetry để vẽ
+tx_queue = queue.Queue() # Hàng đợi gửi lệnh (VD: PID, LQR, SET) từ GUI xuống STM32
 
 times = deque(maxlen=MAX_POINTS)
-target_data = deque(maxlen=MAX_POINTS)
-pitch_data = deque(maxlen=MAX_POINTS)
+setpoint_data = deque(maxlen=MAX_POINTS)
+theta_data = deque(maxlen=MAX_POINTS)
+x_data = deque(maxlen=MAX_POINTS)
+x_dot_data = deque(maxlen=MAX_POINTS)
+theta_dot_data = deque(maxlen=MAX_POINTS)
+va_data = deque(maxlen=MAX_POINTS)
+
+# Lưu giữ dữ liệu IMU phụ trợ nếu cần
 acc_x = deque(maxlen=MAX_POINTS)
 acc_y = deque(maxlen=MAX_POINTS)
 acc_z = deque(maxlen=MAX_POINTS)
-
-gyr_x = deque(maxlen=MAX_POINTS)
-gyr_y = deque(maxlen=MAX_POINTS)
-gyr_z = deque(maxlen=MAX_POINTS)
 
 start_time = None
 rx_stream_buffer = ""
@@ -50,8 +59,27 @@ def notification_handler(sender, data: bytearray):
         line, rx_stream_buffer = rx_stream_buffer.split('\n', 1)
         line = line.strip()
         
-        # Phân tích cú pháp chuỗi IMU
-        if line.startswith("IMU:"):
+        # 1. Phân tích cú pháp chuỗi Response LQR (Setpoint, x, x_dot, theta, theta_dot, Va)
+        if line.startswith("RESP:"):
+            payload = line[5:]
+            parts = payload.split(',')
+            
+            # Gồm 6 thông số: setpoint, x, x_dot, theta, theta_dot, va
+            if len(parts) == 6:
+                try:
+                    setpoint, x, x_dot, theta, theta_dot, va = [float(k) for k in parts]
+                    
+                    err = theta - setpoint
+                    sys.stdout.write(f"\r[RESP] SP: {setpoint:>5.2f}° | θ: {theta:>5.2f}° | Err: {err:>5.2f}° | "
+                                     f"x: {x:>6.3f}m | ẋ: {x_dot:>6.3f}m/s | θ̇: {theta_dot:>6.1f}°/s | Va: {va:>5.2f}V   ")
+                    sys.stdout.flush()
+                          
+                    data_q.put(("RESP", time.time() - start_time, setpoint, x, x_dot, theta, theta_dot, va))
+                except ValueError:
+                    pass
+
+        # 2. Phân tích cú pháp chuỗi IMU cũ (Tương thích ngược)
+        elif line.startswith("IMU:"):
             payload = line[4:]
             parts = payload.split(',')
             
@@ -60,18 +88,16 @@ def notification_handler(sender, data: bytearray):
                 try:
                     target_angle, pitch, ax, ay, az, gx, gy, gz = [float(x) for x in parts]
                     
-                    # In dữ liệu ra Terminal 
                     err = pitch - target_angle
-                    sys.stdout.write(f"\r[IMU] Target: {target_angle:>5.2f}° | Pitch: {pitch:>5.2f}° | Err: {err:>5.2f}° | "
-                                     f"Acc: [{ax:>5.2f}, {ay:>5.2f}, {az:>5.2f}] g | "
-                                     f"Gyr: [{gx:>6.1f}, {gy:>6.1f}, {gz:>6.1f}] °/s   ")
+                    sys.stdout.write(f"\r[IMU] SP: {target_angle:>5.2f}° | θ: {pitch:>5.2f}° | Err: {err:>5.2f}° | "
+                                     f"θ̇: {gy:>6.1f}°/s   ")
                     sys.stdout.flush()
                           
-                    data_q.put((time.time() - start_time, target_angle, pitch, ax, ay, az, gx, gy, gz))
+                    data_q.put(("IMU", time.time() - start_time, target_angle, pitch, ax, ay, az, gx, gy, gz))
                 except ValueError:
                     pass
 
-        # Gói tin phản hồi ACK từ STM32
+        # 3. Gói tin phản hồi ACK từ STM32
         elif line.startswith("ACK:"):
             status = line[4:].strip()
             print(f"\n[ACK] -> STM32 Phản hồi: {status}")
@@ -208,100 +234,271 @@ def ble_thread_func():
     except Exception as e:
         print(f"\nBLE Thread Error: {e}")
 
-# ==================== PYQTGRAPH GUI VỚI MENU ĐIỀU KHIỂN ==================== #
+# ==================== HÀM TIỆN ÍCH TẠO THẺ SỐ HUD ==================== #
+def create_hud_card(title: str, default_val: str, color_hex: str):
+    """Tạo một widget thẻ số điện tử HUD gọn đẹp với tiêu đề và giá trị số"""
+    card = QtWidgets.QFrame()
+    card.setStyleSheet("""
+        QFrame {
+            background-color: #1E1E1E;
+            border: 1px solid #37474F;
+            border-radius: 6px;
+            padding: 4px;
+        }
+    """)
+    card_layout = QtWidgets.QVBoxLayout(card)
+    card_layout.setContentsMargins(6, 6, 6, 6)
+    card_layout.setSpacing(3)
+
+    lbl_title = QtWidgets.QLabel(title)
+    lbl_title.setStyleSheet("font-size: 11px; font-weight: bold; color: #90A4AE;")
+    align_center = QtCore.Qt.AlignCenter if hasattr(QtCore.Qt, 'AlignCenter') else QtCore.Qt.AlignmentFlag.AlignCenter
+    lbl_title.setAlignment(align_center)
+
+    lbl_val = QtWidgets.QLabel(default_val)
+    lbl_val.setStyleSheet(f"font-family: Consolas, monospace; font-size: 16px; font-weight: bold; color: {color_hex};")
+    lbl_val.setAlignment(align_center)
+
+    card_layout.addWidget(lbl_title)
+    card_layout.addWidget(lbl_val)
+    return card, lbl_val
+
+# ==================== PYQTGRAPH GUI VỚI 2 TAB RIÊNG BIỆT ==================== #
 class RealTimePlotter(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MPU6050 Real-time Telemetry & LQR Controller Tuning (PyQtGraph)")
-        self.resize(1180, 780)
+        self.setWindowTitle("Robot Tự Cân Bằng STM32 - Telemetry Dashboard & Điều Khiển LQR")
+        self.resize(1240, 880)
         
-        # 1. Main Layout
+        # 1. Main Central Widget & Tabs
         central_widget = QtWidgets.QWidget()
         self.setCentralWidget(central_widget)
-        main_layout = QtWidgets.QVBoxLayout()
-        central_widget.setLayout(main_layout)
+        main_layout = QtWidgets.QVBoxLayout(central_widget)
+        main_layout.setContentsMargins(6, 6, 6, 6)
+        main_layout.setSpacing(6)
+
+        self.tabs = QtWidgets.QTabWidget()
+        self.tabs.setStyleSheet("""
+            QTabWidget::pane {
+                border: 1px solid #424242;
+                background-color: #121212;
+            }
+            QTabBar::tab {
+                background-color: #263238;
+                color: #B0BEC5;
+                font-size: 13px;
+                font-weight: bold;
+                padding: 9px 26px;
+                margin-right: 4px;
+                border-top-left-radius: 4px;
+                border-top-right-radius: 4px;
+            }
+            QTabBar::tab:selected {
+                background-color: #1565C0;
+                color: #FFFFFF;
+            }
+            QTabBar::tab:hover:!selected {
+                background-color: #37474F;
+                color: #ECEFF1;
+            }
+        """)
+        main_layout.addWidget(self.tabs)
+
+        # Trạng thái ghi dữ liệu CSV
+        self.is_recording = False
+        self.csv_file = None
+        self.csv_writer = None
+        self.recorded_sample_count = 0
+        self.current_csv_filename = ""
+
+        # =========================================================================
+        # TAB 1: 📊 GIÁM SÁT ĐÁP ỨNG THỜI GIAN THỰC (4 ĐỒ THỊ RIÊNG BIỆT)
+        # =========================================================================
+        self.tab_telemetry = QtWidgets.QWidget()
+        layout_tab1 = QtWidgets.QVBoxLayout(self.tab_telemetry)
+        layout_tab1.setContentsMargins(4, 4, 4, 4)
+
+        self.graph_widget = pg.GraphicsLayoutWidget()
+        layout_tab1.addWidget(self.graph_widget)
+        pg.setConfigOptions(antialias=True)
         
-        # 2. Control Panel (Bảng điều khiển LQR & Cân bằng tĩnh)
-        control_group = QtWidgets.QGroupBox("Bảng điều khiển thông số LQR (Linear Quadratic Regulator) & Điểm cân bằng tĩnh")
-        control_group.setStyleSheet("QGroupBox { font-weight: bold; }")
-        grid_layout = QtWidgets.QGridLayout()
-        grid_layout.setHorizontalSpacing(8)
-        grid_layout.setVerticalSpacing(8)
-        control_group.setLayout(grid_layout)
+        dash_style = QtCore.Qt.DashLine if hasattr(QtCore.Qt, 'DashLine') else QtCore.Qt.PenStyle.DashLine
+        ref_pen = pg.mkPen(color='#555555', width=1.0, style=dash_style)
+        zero_axis_pen = pg.mkPen(color='#90A4AE', width=1.4, style=dash_style)
 
-        input_style = "font-size: 13px; font-weight: bold; padding: 4px; border: 1px solid #555; border-radius: 3px;"
-        trim_btn_style = "background-color: #37474F; color: white; font-weight: bold; font-size: 12px; padding: 4px 8px; border-radius: 3px;"
+        # ---- [1] Đồ thị 1: Góc nghiêng θ vs Setpoint (°) ----
+        self.plot_pitch = self.graph_widget.addPlot(title="<b>[1] Góc nghiêng θ vs Setpoint (°) - Đáp ứng thăng bằng thân xe</b>")
+        self.plot_pitch.showGrid(x=True, y=True, alpha=0.3)
+        self.plot_pitch.setYRange(-25, 25)
+        self.plot_pitch.addLegend(offset=(10, 10))
+        
+        self.plot_pitch.addItem(pg.InfiniteLine(pos=0, angle=0, pen=ref_pen))
+        self.line_setpoint = pg.InfiniteLine(pos=0.0, angle=0, pen=pg.mkPen(color='#FF5252', width=2.0, style=dash_style))
+        self.plot_pitch.addItem(self.line_setpoint)
+        self.curve_pitch = self.plot_pitch.plot(pen=pg.mkPen(color='#FFD700', width=2.2), name="Góc θ (°)")
 
-        # --- HÀNG 1: [1] VECTOR HỆ SỐ LQR (K1, K2, K3, K4) ---
-        lbl_lqr = QtWidgets.QLabel("[1] VECTOR HỆ SỐ LQR (K) :")
-        lbl_lqr.setStyleSheet("font-size: 13px; font-weight: bold; color: #FFD700;")
-        grid_layout.addWidget(lbl_lqr, 0, 0)
+        self.graph_widget.nextRow()
 
-        grid_layout.addWidget(QtWidgets.QLabel("K1 (Pos):"), 0, 1)
-        self.input_lqr_k1 = QtWidgets.QLineEdit("-7.071")
-        self.input_lqr_k1.setFixedWidth(80)
+        # ---- [2] Đồ thị 2: Trạng thái tịnh tiến: Vị trí x (m) & Vận tốc ẋ (m/s) ----
+        self.plot_pos_vel = self.graph_widget.addPlot(title="<b>[2] Trạng thái tịnh tiến: Vị trí x (m) & Vận tốc ẋ (m/s)</b>")
+        self.plot_pos_vel.showGrid(x=True, y=True, alpha=0.3)
+        self.plot_pos_vel.setYRange(-1.5, 1.5)
+        self.plot_pos_vel.addLegend(offset=(10, 10))
+        
+        # Đường thẳng x = 0 rõ ràng để tham chiếu chống trôi xe
+        self.line_zero_x = pg.InfiniteLine(pos=0, angle=0, pen=zero_axis_pen)
+        self.plot_pos_vel.addItem(self.line_zero_x)
+
+        self.curve_x = self.plot_pos_vel.plot(pen=pg.mkPen(color='#00E5FF', width=2.0), name="Vị trí x (m)")
+        self.curve_x_dot = self.plot_pos_vel.plot(pen=pg.mkPen(color='#E040FB', width=1.8), name="Vận tốc ẋ (m/s)")
+        self.plot_pos_vel.setXLink(self.plot_pitch)
+
+        self.graph_widget.nextRow()
+
+        # ---- [3] Đồ thị 3: Tốc độ góc nghiêng θ̇ (°/s) ----
+        self.plot_rate = self.graph_widget.addPlot(title="<b>[3] Tốc độ góc nghiêng θ̇ (°/s) - Kiểm tra dao động & Rung giật</b>")
+        self.plot_rate.showGrid(x=True, y=True, alpha=0.3)
+        self.plot_rate.setYRange(-150, 150)
+        self.plot_rate.addLegend(offset=(10, 10))
+        self.plot_rate.addItem(pg.InfiniteLine(pos=0, angle=0, pen=ref_pen))
+
+        self.curve_theta_dot = self.plot_rate.plot(pen=pg.mkPen(color='#76FF03', width=1.8), name="Tốc độ góc θ̇ (°/s)")
+        self.plot_rate.setXLink(self.plot_pitch)
+
+        self.graph_widget.nextRow()
+
+        # ---- [4] Đồ thị 4: Tín hiệu điều khiển: Điện áp động cơ Va (V) ----
+        self.plot_voltage = self.graph_widget.addPlot(title="<b>[4] Tín hiệu điều khiển: Điện áp động cơ Va (V)</b>")
+        self.plot_voltage.showGrid(x=True, y=True, alpha=0.3)
+        self.plot_voltage.setYRange(-14, 14)
+        self.plot_voltage.addLegend(offset=(10, 10))
+        self.plot_voltage.setLabel('bottom', 'Thời gian', units='s')
+        self.plot_voltage.addItem(pg.InfiniteLine(pos=0, angle=0, pen=ref_pen))
+
+        # Vạch bão hòa điện áp nguồn ±12V
+        sat_pen = pg.mkPen(color='#FF1744', width=1.2, style=dash_style)
+        self.plot_voltage.addItem(pg.InfiniteLine(pos=12.0, angle=0, pen=sat_pen))
+        self.plot_voltage.addItem(pg.InfiniteLine(pos=-12.0, angle=0, pen=sat_pen))
+
+        self.curve_va = self.plot_voltage.plot(pen=pg.mkPen(color='#FF9100', width=2.0), name="Điện áp Va (V)")
+        self.plot_voltage.setXLink(self.plot_pitch)
+
+        self.tabs.addTab(self.tab_telemetry, "📊 GIÁM SÁT ĐÁP ỨNG THỜI GIAN THỰC")
+
+        # =========================================================================
+        # TAB 2: 🎮 BẢNG ĐIỀU KHIỂN & GHI LOG
+        # =========================================================================
+        self.tab_control = QtWidgets.QWidget()
+        layout_tab2 = QtWidgets.QVBoxLayout(self.tab_control)
+        layout_tab2.setContentsMargins(14, 14, 14, 14)
+        layout_tab2.setSpacing(12)
+
+        input_style = "font-size: 13px; font-weight: bold; padding: 5px; border: 1px solid #555; border-radius: 4px; background-color: #212121; color: #FFF;"
+        trim_btn_style = "background-color: #37474F; color: white; font-weight: bold; font-size: 12px; padding: 6px 12px; border-radius: 4px;"
+
+        # --- 1. KHỐI THẺ SỐ ĐIỆN TỬ HUD (CHUYỂN TỪ TAB 1 SANG) ---
+        hud_group = QtWidgets.QGroupBox("📊 BẢNG THEO DÕI THÔNG SỐ THỜI GIAN THỰC (HUD)")
+        hud_group.setStyleSheet("QGroupBox { font-size: 13px; font-weight: bold; color: #80D8FF; }")
+        hud_layout = QtWidgets.QHBoxLayout(hud_group)
+        hud_layout.setSpacing(8)
+
+        card_sp, self.card_sp_val       = create_hud_card("SETPOINT (°)", "0.000°", "#64B5F6")
+        card_pitch, self.card_pitch_val = create_hud_card("PITCH θ (°)", "0.00°", "#FFD54F")
+        card_err, self.card_err_val     = create_hud_card("SAI SỐ Err (°)", "0.00°", "#81C784")
+        card_x, self.card_x_val         = create_hud_card("VỊ TRÍ x (m)", "0.000 m", "#4DD0E1")
+        card_vel, self.card_vel_val     = create_hud_card("VẬN TỐC ẋ (m/s)", "0.000 m/s", "#CE93D8")
+        card_gyro, self.card_gyro_val   = create_hud_card("TỐC ĐỘ GÓC θ̇ (°/s)", "0.0 °/s", "#AEEA00")
+        card_va, self.card_va_val       = create_hud_card("ĐIỆN ÁP Va (V)", "0.00 V", "#FFB74D")
+
+        hud_layout.addWidget(card_sp)
+        hud_layout.addWidget(card_pitch)
+        hud_layout.addWidget(card_err)
+        hud_layout.addWidget(card_x)
+        hud_layout.addWidget(card_vel)
+        hud_layout.addWidget(card_gyro)
+        hud_layout.addWidget(card_va)
+        layout_tab2.addWidget(hud_group)
+
+        # --- 2. KHỐI THIẾT LẬP VECTOR HỆ SỐ LQR (K1, K2, K3, K4) ---
+        lqr_group = QtWidgets.QGroupBox("⚙️ CẤU HÌNH VECTOR HỆ SỐ LQR (K1, K2, K3, K4)")
+        lqr_group.setStyleSheet("QGroupBox { font-size: 13px; font-weight: bold; color: #FFD700; }")
+        lqr_layout = QtWidgets.QHBoxLayout(lqr_group)
+        lqr_layout.setSpacing(10)
+
+        lqr_layout.addWidget(QtWidgets.QLabel("<b>K1 (Vị trí x):</b>"))
+        self.input_lqr_k1 = QtWidgets.QLineEdit("-7.5711")
+        self.input_lqr_k1.setFixedWidth(85)
         self.input_lqr_k1.setStyleSheet(input_style)
-        grid_layout.addWidget(self.input_lqr_k1, 0, 2)
+        lqr_layout.addWidget(self.input_lqr_k1)
 
-        grid_layout.addWidget(QtWidgets.QLabel("K2 (Vel):"), 0, 3)
-        self.input_lqr_k2 = QtWidgets.QLineEdit("-27.967")
-        self.input_lqr_k2.setFixedWidth(80)
+        lqr_layout.addWidget(QtWidgets.QLabel("<b>K2 (Vận tốc ẋ):</b>"))
+        self.input_lqr_k2 = QtWidgets.QLineEdit("-33.4328")
+        self.input_lqr_k2.setFixedWidth(85)
         self.input_lqr_k2.setStyleSheet(input_style)
-        grid_layout.addWidget(self.input_lqr_k2, 0, 4)
+        lqr_layout.addWidget(self.input_lqr_k2)
 
-        grid_layout.addWidget(QtWidgets.QLabel("K3 (Angle):"), 0, 5)
-        self.input_lqr_k3 = QtWidgets.QLineEdit("-40.384")
-        self.input_lqr_k3.setFixedWidth(80)
+        lqr_layout.addWidget(QtWidgets.QLabel("<b>K3 (Góc θ):</b>"))
+        self.input_lqr_k3 = QtWidgets.QLineEdit("-41.8178")
+        self.input_lqr_k3.setFixedWidth(85)
         self.input_lqr_k3.setStyleSheet(input_style)
-        grid_layout.addWidget(self.input_lqr_k3, 0, 6)
+        lqr_layout.addWidget(self.input_lqr_k3)
 
-        grid_layout.addWidget(QtWidgets.QLabel("K4 (Rate):"), 0, 7)
-        self.input_lqr_k4 = QtWidgets.QLineEdit("-3.563")
-        self.input_lqr_k4.setFixedWidth(80)
+        lqr_layout.addWidget(QtWidgets.QLabel("<b>K4 (Tốc độ θ̇):</b>"))
+        self.input_lqr_k4 = QtWidgets.QLineEdit("-0.5627")
+        self.input_lqr_k4.setFixedWidth(85)
         self.input_lqr_k4.setStyleSheet(input_style)
-        grid_layout.addWidget(self.input_lqr_k4, 0, 8)
+        lqr_layout.addWidget(self.input_lqr_k4)
 
         self.btn_send_lqr = QtWidgets.QPushButton("GỬI LQR")
-        self.btn_send_lqr.setStyleSheet("background-color: #2E7D32; color: white; font-weight: bold; padding: 5px 14px; border-radius: 3px;")
+        self.btn_send_lqr.setStyleSheet("background-color: #2E7D32; color: white; font-weight: bold; padding: 6px 18px; border-radius: 4px;")
         self.btn_send_lqr.clicked.connect(self.send_lqr_parameters)
-        grid_layout.addWidget(self.btn_send_lqr, 0, 9)
+        lqr_layout.addWidget(self.btn_send_lqr)
 
-        # --- HÀNG 2: [2] CÂN BẰNG TĨNH (θ_offset) & VI CHỈNH NHANH ---
-        lbl_sp = QtWidgets.QLabel("[2] CÂN BẰNG TĨNH (θ_offset) :")
-        lbl_sp.setStyleSheet("font-size: 13px; font-weight: bold; color: #A5D6A7;")
-        grid_layout.addWidget(lbl_sp, 1, 0)
+        self.btn_reset_lqr = QtWidgets.QPushButton("MẶC ĐỊNH")
+        self.btn_reset_lqr.setStyleSheet("background-color: #455A64; color: white; font-weight: bold; padding: 6px 14px; border-radius: 4px;")
+        self.btn_reset_lqr.clicked.connect(self.reset_default_lqr)
+        lqr_layout.addWidget(self.btn_reset_lqr)
 
-        grid_layout.addWidget(QtWidgets.QLabel("Góc (°):"), 1, 1)
+        layout_tab2.addWidget(lqr_group)
+
+        # --- 3. KHỐI CÂN BẰNG TĨNH (θ_offset) & VI CHỈNH NHANH (TRIM) ---
+        sp_group = QtWidgets.QGroupBox("⚖️ ĐIỂM CÂN BẰNG TĨNH (θ_offset) & VI CHỈNH NHANH (TRIM)")
+        sp_group.setStyleSheet("QGroupBox { font-size: 13px; font-weight: bold; color: #A5D6A7; }")
+        sp_layout = QtWidgets.QHBoxLayout(sp_group)
+        sp_layout.setSpacing(10)
+
+        sp_layout.addWidget(QtWidgets.QLabel("<b>Góc cân bằng (°):</b>"))
         self.input_setpoint = QtWidgets.QLineEdit("1.056")
-        self.input_setpoint.setFixedWidth(80)
+        self.input_setpoint.setFixedWidth(85)
         self.input_setpoint.setStyleSheet(input_style)
-        grid_layout.addWidget(self.input_setpoint, 1, 2)
+        sp_layout.addWidget(self.input_setpoint)
 
-        # Các nút vi chỉnh nhanh (Trim) điểm cân bằng tĩnh
         self.btn_trim_minus_fine = QtWidgets.QPushButton("-0.02°")
         self.btn_trim_minus_fine.setStyleSheet(trim_btn_style)
         self.btn_trim_minus_fine.clicked.connect(lambda: self.trim_setpoint(-0.02))
-        grid_layout.addWidget(self.btn_trim_minus_fine, 1, 3)
+        sp_layout.addWidget(self.btn_trim_minus_fine)
 
         self.btn_trim_plus_fine = QtWidgets.QPushButton("+0.02°")
         self.btn_trim_plus_fine.setStyleSheet(trim_btn_style)
         self.btn_trim_plus_fine.clicked.connect(lambda: self.trim_setpoint(+0.02))
-        grid_layout.addWidget(self.btn_trim_plus_fine, 1, 4)
+        sp_layout.addWidget(self.btn_trim_plus_fine)
 
         self.btn_trim_minus = QtWidgets.QPushButton("-0.10°")
         self.btn_trim_minus.setStyleSheet(trim_btn_style)
         self.btn_trim_minus.clicked.connect(lambda: self.trim_setpoint(-0.10))
-        grid_layout.addWidget(self.btn_trim_minus, 1, 5)
+        sp_layout.addWidget(self.btn_trim_minus)
 
         self.btn_trim_plus = QtWidgets.QPushButton("+0.10°")
         self.btn_trim_plus.setStyleSheet(trim_btn_style)
         self.btn_trim_plus.clicked.connect(lambda: self.trim_setpoint(+0.10))
-        grid_layout.addWidget(self.btn_trim_plus, 1, 6)
+        sp_layout.addWidget(self.btn_trim_plus)
 
         self.btn_send_sp = QtWidgets.QPushButton("GỬI SETPOINT")
-        self.btn_send_sp.setStyleSheet("background-color: #1565C0; color: white; font-weight: bold; padding: 5px 14px; border-radius: 3px;")
+        self.btn_send_sp.setStyleSheet("background-color: #1565C0; color: white; font-weight: bold; padding: 6px 18px; border-radius: 4px;")
         self.btn_send_sp.clicked.connect(self.send_setpoint)
-        grid_layout.addWidget(self.btn_send_sp, 1, 9)
+        sp_layout.addWidget(self.btn_send_sp)
+
+        layout_tab2.addWidget(sp_group)
 
         # Hỗ trợ bấm phím Enter trong ô nhập để gửi ngay
         self.input_lqr_k1.returnPressed.connect(self.btn_send_lqr.click)
@@ -310,61 +507,122 @@ class RealTimePlotter(QtWidgets.QMainWindow):
         self.input_lqr_k4.returnPressed.connect(self.btn_send_lqr.click)
         self.input_setpoint.returnPressed.connect(self.btn_send_sp.click)
 
-        # Cột trạng thái hiển thị trực tiếp góc Pitch & Target thời gian thực ở bên phải
-        self.lbl_pitch_live = QtWidgets.QLabel("Setpoint: 0.000°\nPitch:    0.00°\nErr:      0.00°")
-        align_center = QtCore.Qt.AlignCenter if hasattr(QtCore.Qt, 'AlignCenter') else QtCore.Qt.AlignmentFlag.AlignCenter
-        self.lbl_pitch_live.setAlignment(align_center)
-        self.lbl_pitch_live.setStyleSheet("font-family: Consolas, monospace; font-size: 13px; font-weight: bold; color: #A5D6A7; background-color: #212121; padding: 6px 12px; border: 1px solid #444; border-radius: 5px; min-width: 145px;")
-        grid_layout.addWidget(self.lbl_pitch_live, 0, 10, 2, 1)
+        # --- 4. KHỐI GHI DỮ LIỆU LOG (.CSV) & ĐIỀU KHIỂN HƯỚNG ---
+        lower_layout = QtWidgets.QHBoxLayout()
+        lower_layout.setSpacing(12)
 
-        main_layout.addWidget(control_group)
-        
-        # 3. Graphics Layout (Khu vực vẽ đồ thị)
-        self.graph_widget = pg.GraphicsLayoutWidget()
-        main_layout.addWidget(self.graph_widget)
-        
-        pg.setConfigOptions(antialias=True)
-        
-        dash_style = QtCore.Qt.DashLine if hasattr(QtCore.Qt, 'DashLine') else QtCore.Qt.PenStyle.DashLine
+        # Cụm Ghi Log CSV
+        csv_group = QtWidgets.QGroupBox("💾 GHI NHẬN DỮ LIỆU ĐÁP ỨNG (.CSV) CHO MATLAB")
+        csv_group.setStyleSheet("QGroupBox { font-size: 13px; font-weight: bold; color: #FF8A80; }")
+        csv_layout = QtWidgets.QVBoxLayout(csv_group)
+        csv_layout.setSpacing(8)
 
-        # ---- Đồ thị 1: Góc nghiêng Pitch vs Target Angle (Quan sát đáp ứng bám Setpoint) ----
-        self.plot_pitch = self.graph_widget.addPlot(title="<b>Pitch vs Target Angle (°) - Quan sát đáp ứng bám Setpoint</b>")
-        self.plot_pitch.showGrid(x=True, y=True, alpha=0.3)
-        self.plot_pitch.setYRange(-30, 30)
-        self.plot_pitch.addLegend(offset=(10, 10))
-        
-        # Đường tham chiếu 0 độ (Mốc thăng bằng tuyệt đối)
-        ref_pen = pg.mkPen(color='#555555', width=1.0, style=dash_style)
-        self.plot_pitch.addItem(pg.InfiniteLine(pos=0, angle=0, pen=ref_pen))
-        
-        # Đường Setpoint mong muốn (targetAngle) - đường nét đứt nằm ngang màu đỏ cam
-        setpoint_pen = pg.mkPen(color='#FF5252', width=2.0, style=dash_style)
-        self.line_setpoint = pg.InfiniteLine(pos=0.0, angle=0, pen=setpoint_pen)
-        self.plot_pitch.addItem(self.line_setpoint)
+        csv_btn_layout = QtWidgets.QHBoxLayout()
+        self.btn_toggle_record = QtWidgets.QPushButton("● BẮT ĐẦU GHI (REC)")
+        self.btn_toggle_record.setStyleSheet("background-color: #C62828; color: white; font-weight: bold; padding: 6px 16px; border-radius: 4px;")
+        self.btn_toggle_record.clicked.connect(self.toggle_recording)
+        csv_btn_layout.addWidget(self.btn_toggle_record)
 
-        # Đường góc Pitch thực tế (Actual Pitch) nét liền màu vàng sáng
-        self.curve_pitch  = self.plot_pitch.plot(pen=pg.mkPen(color='#FFD700', width=2.5), name="Pitch Actual (°)")
-        
-        self.graph_widget.nextRow()
+        self.btn_open_csv_dir = QtWidgets.QPushButton("MỞ THƯ MỤC CSV")
+        self.btn_open_csv_dir.setStyleSheet("background-color: #455A64; color: white; font-weight: bold; padding: 6px 14px; border-radius: 4px;")
+        self.btn_open_csv_dir.clicked.connect(self.open_csv_directory)
+        csv_btn_layout.addWidget(self.btn_open_csv_dir)
+        csv_layout.addLayout(csv_btn_layout)
 
-        # ---- Đồ thị 2: Con quay hồi chuyển (Gyroscope) ----
-        self.plot_gyr = self.graph_widget.addPlot(title="<b>Gyroscope (°/s)</b>")
-        self.plot_gyr.showGrid(x=True, y=True, alpha=0.3)
-        self.plot_gyr.setYRange(-250, 250)
-        self.plot_gyr.addLegend(offset=(10, 10))
-        self.plot_gyr.setLabel('bottom', 'Thời gian', units='s')
-        
-        self.curve_gx = self.plot_gyr.plot(pen=pg.mkPen('r', width=1.8), name="Gx (Roll Rate)")
-        self.curve_gy = self.plot_gyr.plot(pen=pg.mkPen('g', width=1.8), name="Gy (Pitch Rate)")
-        self.curve_gz = self.plot_gyr.plot(pen=pg.mkPen('b', width=1.8), name="Gz (Yaw Rate)")
-        
-        # Liên kết trục thời gian X giữa 2 đồ thị để cuộn đồng bộ
-        self.plot_gyr.setXLink(self.plot_pitch)
+        self.lbl_record_status = QtWidgets.QLabel("Trạng thái: Chưa ghi | File: --")
+        self.lbl_record_status.setStyleSheet("font-size: 12px; color: #B0BEC5; padding: 2px;")
+        csv_layout.addWidget(self.lbl_record_status)
+        lower_layout.addWidget(csv_group, stretch=3)
 
-        # ---- Thiết lập QTimer ----
+        # Cụm Điều Khiển Hướng Di Chuyển Thủ Công
+        nav_group = QtWidgets.QGroupBox("🕹️ ĐIỀU KHIỂN HƯỚNG DI CHUYỂN (MANUAL MOTION)")
+        nav_group.setStyleSheet("QGroupBox { font-size: 13px; font-weight: bold; color: #B388FF; }")
+        nav_layout = QtWidgets.QGridLayout(nav_group)
+        nav_layout.setSpacing(6)
+
+        nav_btn_style = "background-color: #263238; color: #ECEFF1; font-weight: bold; font-size: 12px; padding: 6px 12px; border: 1px solid #455A64; border-radius: 4px;"
+        
+        btn_fwd = QtWidgets.QPushButton("▲ TIẾN (W)")
+        btn_fwd.setStyleSheet(nav_btn_style)
+        btn_fwd.clicked.connect(lambda: self.send_direction_command("FORWARD"))
+        nav_layout.addWidget(btn_fwd, 0, 1)
+
+        btn_left = QtWidgets.QPushButton("◀ TRÁI (A)")
+        btn_left.setStyleSheet(nav_btn_style)
+        btn_left.clicked.connect(lambda: self.send_direction_command("LEFT"))
+        nav_layout.addWidget(btn_left, 1, 0)
+
+        btn_stop = QtWidgets.QPushButton("■ DỪNG (Space)")
+        btn_stop.setStyleSheet("background-color: #B71C1C; color: white; font-weight: bold; font-size: 12px; padding: 6px 14px; border-radius: 4px;")
+        btn_stop.clicked.connect(lambda: self.send_direction_command("NONE"))
+        nav_layout.addWidget(btn_stop, 1, 1)
+
+        btn_right = QtWidgets.QPushButton("▶ PHẢI (D)")
+        btn_right.setStyleSheet(nav_btn_style)
+        btn_right.clicked.connect(lambda: self.send_direction_command("RIGHT"))
+        nav_layout.addWidget(btn_right, 1, 2)
+
+        btn_back = QtWidgets.QPushButton("▼ LÙI (S)")
+        btn_back.setStyleSheet(nav_btn_style)
+        btn_back.clicked.connect(lambda: self.send_direction_command("REVERSED"))
+        nav_layout.addWidget(btn_back, 2, 1)
+
+        lower_layout.addWidget(nav_group, stretch=2)
+        layout_tab2.addLayout(lower_layout)
+
+        # Khoảng đệm phía dưới để giao diện cân đối
+        layout_tab2.addStretch()
+
+        self.tabs.addTab(self.tab_control, "🎮 BẢNG ĐIỀU KHIỂN & GHI LOG")
+
+        # ---- Thiết lập QTimer cập nhật đồ thị ----
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.update_plots)
         self.timer.start(20)
+
+    def reset_default_lqr(self):
+        """Khôi phục các giá trị tham số LQR chuẩn ban đầu"""
+        self.input_lqr_k1.setText("-7.071")
+        self.input_lqr_k2.setText("-27.967")
+        self.input_lqr_k3.setText("-40.384")
+        self.input_lqr_k4.setText("-3.563")
+        print("\n[GUI] Đã khôi phục giá trị LQR mặc định.")
+
+    def send_direction_command(self, cmd_str):
+        """Gửi lệnh điều hướng thủ công xuống STM32 (FORWARD, REVERSED, LEFT, RIGHT, NONE)"""
+        frame = f"DIR:{cmd_str}\r\n"
+        tx_queue.put(frame)
+        print(f"\n[GUI] Đã gửi lệnh điều hướng: {repr(frame)}")
+
+    def keyPressEvent(self, event):
+        """Hỗ trợ phím tắt điều khiển robot (W, S, A, D / Phím mũi tên / Space)"""
+        if isinstance(self.focusWidget(), QtWidgets.QLineEdit):
+            super().keyPressEvent(event)
+            return
+
+        key = event.key()
+        key_w = QtCore.Qt.Key_W if hasattr(QtCore.Qt, 'Key_W') else QtCore.Qt.Key.Key_W
+        key_s = QtCore.Qt.Key_S if hasattr(QtCore.Qt, 'Key_S') else QtCore.Qt.Key.Key_S
+        key_a = QtCore.Qt.Key_A if hasattr(QtCore.Qt, 'Key_A') else QtCore.Qt.Key.Key_A
+        key_d = QtCore.Qt.Key_D if hasattr(QtCore.Qt, 'Key_D') else QtCore.Qt.Key.Key_D
+        key_up = QtCore.Qt.Key_Up if hasattr(QtCore.Qt, 'Key_Up') else QtCore.Qt.Key.Key_Up
+        key_down = QtCore.Qt.Key_Down if hasattr(QtCore.Qt, 'Key_Down') else QtCore.Qt.Key.Key_Down
+        key_left = QtCore.Qt.Key_Left if hasattr(QtCore.Qt, 'Key_Left') else QtCore.Qt.Key.Key_Left
+        key_right = QtCore.Qt.Key_Right if hasattr(QtCore.Qt, 'Key_Right') else QtCore.Qt.Key.Key_Right
+        key_space = QtCore.Qt.Key_Space if hasattr(QtCore.Qt, 'Key_Space') else QtCore.Qt.Key.Key_Space
+
+        if key in (key_w, key_up):
+            self.send_direction_command("FORWARD")
+        elif key in (key_s, key_down):
+            self.send_direction_command("REVERSED")
+        elif key in (key_a, key_left):
+            self.send_direction_command("LEFT")
+        elif key in (key_d, key_right):
+            self.send_direction_command("RIGHT")
+        elif key == key_space:
+            self.send_direction_command("NONE")
+        else:
+            super().keyPressEvent(event)
         
     def send_lqr_parameters(self):
         """Hàm gửi 4 thông số K1, K2, K3, K4 của bộ điều khiển LQR xuống STM32"""
@@ -433,39 +691,173 @@ class RealTimePlotter(QtWidgets.QMainWindow):
                 "Setpoint phải là số thực trong khoảng [-10.0, +10.0]° (ví dụ: 1.056)"
             )
 
+    def toggle_recording(self):
+        """Bật / Tắt chế độ ghi dữ liệu góc Pitch và IMU ra file CSV"""
+        if not self.is_recording:
+            # Bắt đầu ghi
+            try:
+                os.makedirs(LOGS_DIR, exist_ok=True)
+                timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+                self.current_csv_filename = f"pitch_log_{timestamp_str}.csv"
+                full_path = os.path.join(LOGS_DIR, self.current_csv_filename)
+                
+                self.csv_file = open(full_path, mode='w', newline='', encoding='utf-8')
+                self.csv_writer = csv.writer(self.csv_file)
+                # Header chuẩn đáp ứng đầy đủ 4 trạng thái LQR, Setpoint và Va cho MATLAB
+                self.csv_writer.writerow([
+                    "Timestamp_s",
+                    "Setpoint_deg",
+                    "x_m",
+                    "x_dot_m_s",
+                    "theta_deg",
+                    "theta_dot_dps",
+                    "Va_V",
+                    "Error_deg"
+                ])
+                self.csv_file.flush()
+                self.recorded_sample_count = 0
+                self.is_recording = True
+                
+                self.btn_toggle_record.setText("■ DỪNG GHI (STOP)")
+                self.btn_toggle_record.setStyleSheet(
+                    "background-color: #B71C1C; color: #FFF; font-weight: bold; "
+                    "padding: 5px 12px; border-radius: 3px; border: 2px solid #FF8A80;"
+                )
+                self.lbl_record_status.setText(f"● Đang ghi: 0 mẫu | File: {self.current_csv_filename}")
+                self.lbl_record_status.setStyleSheet("font-size: 12px; color: #FF8A80; font-weight: bold; padding: 2px;")
+                print(f"\n[CSV LOG] Bắt đầu ghi dữ liệu vào: {full_path}")
+            except Exception as e:
+                QtWidgets.QMessageBox.critical(self, "Lỗi tạo file CSV", f"Không thể tạo file log:\n{e}")
+        else:
+            # Dừng ghi
+            self.stop_recording()
+
+    def stop_recording(self):
+        """Dừng ghi, đóng an toàn file CSV và hiển thị tổng số mẫu"""
+        if self.is_recording:
+            self.is_recording = False
+            if self.csv_file:
+                try:
+                    self.csv_file.flush()
+                    self.csv_file.close()
+                except Exception:
+                    pass
+                self.csv_file = None
+                self.csv_writer = None
+
+            self.btn_toggle_record.setText("● BẮT ĐẦU GHI (REC)")
+            self.btn_toggle_record.setStyleSheet(
+                "background-color: #C62828; color: white; font-weight: bold; "
+                "padding: 5px 12px; border-radius: 3px;"
+            )
+            self.lbl_record_status.setText(
+                f"Đã lưu: {self.recorded_sample_count} mẫu | File: {self.current_csv_filename}"
+            )
+            self.lbl_record_status.setStyleSheet("font-size: 12px; color: #A5D6A7; font-weight: bold; padding: 2px;")
+            print(f"\n[CSV LOG] Đã hoàn tất và lưu file: {self.current_csv_filename} ({self.recorded_sample_count} mẫu)")
+
+    def open_csv_directory(self):
+        """Mở thư mục chứa file log CSV trên Windows File Explorer"""
+        os.makedirs(LOGS_DIR, exist_ok=True)
+        try:
+            if sys.platform == 'win32':
+                os.startfile(LOGS_DIR)
+            elif sys.platform == 'darwin':
+                import subprocess
+                subprocess.Popen(['open', LOGS_DIR])
+            else:
+                import subprocess
+                subprocess.Popen(['xdg-open', LOGS_DIR])
+        except Exception as e:
+            QtWidgets.QMessageBox.warning(self, "Lỗi mở thư mục", f"Không thể mở thư mục:\n{e}")
+
+    def closeEvent(self, event):
+        """Đảm bảo đóng file an toàn khi người dùng thoát GUI"""
+        if self.is_recording:
+            self.stop_recording()
+        event.accept()
+
     def update_plots(self):
         """Cập nhật dữ liệu đồ thị"""
         has_new_data = False
         
         while not data_q.empty():
             has_new_data = True
-            t, target_angle, pitch, ax, ay, az, gx, gy, gz = data_q.get()
-            times.append(t)
-            target_data.append(target_angle)
-            pitch_data.append(pitch)
-            acc_x.append(ax)
-            acc_y.append(ay)
-            acc_z.append(az)
-            gyr_x.append(gx)
-            gyr_y.append(gy)
-            gyr_z.append(gz)
+            item = data_q.get()
+
+            # 1. Nhận Frame Response (Setpoint, x, x_dot, theta, theta_dot, Va)
+            if item[0] == "RESP":
+                _, t, sp, x_val, v_val, th, th_dot, va_val = item
+                times.append(t)
+                setpoint_data.append(sp)
+                theta_data.append(th)
+                x_data.append(x_val)
+                x_dot_data.append(v_val)
+                theta_dot_data.append(th_dot)
+                va_data.append(va_val)
+
+                # Ghi dữ liệu vào file CSV
+                if self.is_recording and self.csv_writer:
+                    err = th - sp
+                    self.csv_writer.writerow([
+                        f"{t:.4f}",
+                        f"{sp:.3f}",
+                        f"{x_val:.4f}",
+                        f"{v_val:.4f}",
+                        f"{th:.3f}",
+                        f"{th_dot:.3f}",
+                        f"{va_val:.3f}",
+                        f"{err:.3f}"
+                    ])
+                    self.recorded_sample_count += 1
+                    if self.recorded_sample_count % 20 == 0 and self.csv_file:
+                        self.csv_file.flush()
+
+            # 2. Nhận Frame IMU cũ (Tương thích ngược)
+            elif item[0] == "IMU":
+                _, t, target_angle, pitch, ax, ay, az, gx, gy, gz = item
+                times.append(t)
+                setpoint_data.append(target_angle)
+                theta_data.append(pitch)
+                x_data.append(0.0)
+                x_dot_data.append(0.0)
+                theta_dot_data.append(gy)
+                va_data.append(0.0)
+
+                if self.is_recording and self.csv_writer:
+                    err = pitch - target_angle
+                    self.csv_writer.writerow([
+                        f"{t:.4f}",
+                        f"{target_angle:.3f}",
+                        "0.0000",
+                        "0.0000",
+                        f"{pitch:.3f}",
+                        f"{gy:.3f}",
+                        "0.000",
+                        f"{err:.3f}"
+                    ])
+                    self.recorded_sample_count += 1
+                    if self.recorded_sample_count % 20 == 0 and self.csv_file:
+                        self.csv_file.flush()
             
         if has_new_data and len(times) > 0:
             t_list = list(times)
-            # 1. Cập nhật đồ thị góc nghiêng Pitch thực tế
-            self.curve_pitch.setData(t_list, list(pitch_data))
 
-            # Cập nhật vị trí đường nét đứt nằm ngang Setpoint (targetAngle)
-            latest_pitch = pitch_data[-1]
-            latest_target = target_data[-1]
-            self.line_setpoint.setPos(latest_target)
+            # 1. Cập nhật đồ thị góc nghiêng theta & Setpoint
+            self.curve_pitch.setData(t_list, list(theta_data))
+            latest_theta = theta_data[-1]
+            latest_sp = setpoint_data[-1]
+            self.line_setpoint.setPos(latest_sp)
 
-            # 2. Cập nhật đồ thị con quay hồi chuyển Gyroscope
-            self.curve_gx.setData(t_list, list(gyr_x))
-            self.curve_gy.setData(t_list, list(gyr_y))
-            self.curve_gz.setData(t_list, list(gyr_z))
+            # 2. Cập nhật đồ thị trạng thái tịnh tiến (Vị trí x và Vận tốc x_dot)
+            self.curve_x.setData(t_list, list(x_data))
+            self.curve_x_dot.setData(t_list, list(x_dot_data))
 
-            # 3. Tự động cuộn trục thời gian X theo thời gian thực (Cửa sổ 8 giây gần nhất)
+            # 3. Cập nhật đồ thị tốc độ góc theta_dot và điện áp động cơ Va
+            self.curve_theta_dot.setData(t_list, list(theta_dot_data))
+            self.curve_va.setData(t_list, list(va_data))
+
+            # 4. Tự động cuộn trục thời gian X theo thời gian thực (Cửa sổ 8 giây gần nhất)
             x_max = t_list[-1]
             x_window = 8.0
             if x_max > x_window:
@@ -473,9 +865,35 @@ class RealTimePlotter(QtWidgets.QMainWindow):
             else:
                 self.plot_pitch.setXRange(0.0, x_window, padding=0.01)
 
-            # Cập nhật giá trị hiển thị trực tiếp lên nhãn (Target, Pitch, Error)
-            err = latest_pitch - latest_target
-            self.lbl_pitch_live.setText(f"Setpoint: {latest_target:>6.3f}°\nPitch:    {latest_pitch:>5.2f}°\nErr:      {err:>5.2f}°")
+            # 5. Cập nhật các thẻ số điện tử HUD trên Tab 2
+            err = latest_theta - latest_sp
+            latest_x = x_data[-1]
+            latest_vel = x_dot_data[-1]
+            latest_rate = theta_dot_data[-1]
+            latest_va = va_data[-1]
+
+            self.card_sp_val.setText(f"{latest_sp:>6.3f}°")
+            self.card_pitch_val.setText(f"{latest_theta:>6.2f}°")
+            self.card_err_val.setText(f"{err:>+6.2f}°")
+
+            # Đổi màu động cho sai số góc: Xanh khi cân bằng chuẩn, Cam khi lệch nhẹ, Đỏ khi lệch lớn
+            if abs(err) <= 0.4:
+                self.card_err_val.setStyleSheet("font-family: Consolas, monospace; font-size: 16px; font-weight: bold; color: #81C784;")
+            elif abs(err) <= 1.2:
+                self.card_err_val.setStyleSheet("font-family: Consolas, monospace; font-size: 16px; font-weight: bold; color: #FFB74D;")
+            else:
+                self.card_err_val.setStyleSheet("font-family: Consolas, monospace; font-size: 16px; font-weight: bold; color: #EF5350;")
+
+            self.card_x_val.setText(f"{latest_x:>+6.3f} m")
+            self.card_vel_val.setText(f"{latest_vel:>+6.3f} m/s")
+            self.card_gyro_val.setText(f"{latest_rate:>+6.1f} °/s")
+            self.card_va_val.setText(f"{latest_va:>+6.2f} V")
+
+            # 6. Cập nhật số lượng mẫu đã ghi trên nhãn trạng thái REC
+            if self.is_recording:
+                self.lbl_record_status.setText(
+                    f"● Đang ghi: {self.recorded_sample_count} mẫu | File: {self.current_csv_filename}"
+                )
 
 def main():
     print("======================================================")

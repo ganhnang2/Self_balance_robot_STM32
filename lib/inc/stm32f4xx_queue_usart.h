@@ -15,7 +15,7 @@
 #include <string.h>
 
 #define CMD_QUEUE_SIZE   8   	// Maximum size: 8 
-#define CMD_MAX_LEN      64 	// Maximum length of cmd: 64 bytes (63 data bytes + 1 null byte)
+#define CMD_MAX_LEN      100 	// Maximum length of cmd: 100 bytes (99 data bytes + 1 null byte)
 
 typedef struct {
     char data[CMD_QUEUE_SIZE][CMD_MAX_LEN];

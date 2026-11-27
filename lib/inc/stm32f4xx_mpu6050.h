@@ -19,7 +19,6 @@
  *       allowing shared-bus I2C configurations.
  * @reference
  *   - MPU-6000/6050 Register Map and Descriptions (Revision 4.2)
- *   - MPU6050_Registers_and_Formulas.md
  */
 
 #ifndef STM32F4XX_MPU6050_H_

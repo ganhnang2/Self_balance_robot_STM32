@@ -49,15 +49,15 @@
 /**
  * @brief  EMA smoothing factor for Motor_Get_Velocity() (0 < α ≤ 1).
  *
- *  velocity_ema = α * raw_velocity + (1 − α) * velocity_ema_prev
+ * @note  velocity_ema = α * raw_velocity + (1 − α) * velocity_ema_prev
  *
- *  - α → 1 : faster tracking, less smoothing (use at longer Δt, e.g. 50 ms)
- *  - α → 0 : heavier smoothing, more lag    (use at shorter Δt, e.g. 5 ms)
+ *  	- α → 1 : faster tracking, less smoothing (use at longer Δt, e.g. 50 ms)
+ *  	- α → 0 : heavier smoothing, more lag    (use at shorter Δt, e.g. 5 ms)
  *
- *  Default 0.15 is a reasonable starting point for Δt ≈ 10 ms.
- *  Tune upward if the velocity response feels sluggish.
+ *  	Default 0.15 is a reasonable starting point for Δt ≈ 10 ms.
+ *  	Tune upward if the velocity response feels sluggish.
  */
-#define MOTOR_EMA_ALPHA             0.05f   /* Need fast response: 0.15 */
+#define MOTOR_EMA_ALPHA             0.0375f   /* Need fast response: 0.05 */
 
 /* =========================================================================
  * Encoder State Structure
@@ -181,6 +181,7 @@ uint32_t Motor_Get_Encoder_Counter_Right(void);
  * @param  side   0 → Left wheel (TIM1), non-zero → Right wheel (TIM4).
  * @return float  Accumulated position in millimetres.
  */
+ 
 float Motor_Get_Position(uint8_t side);
 
 /**

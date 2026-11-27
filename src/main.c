@@ -30,6 +30,7 @@
 /* Board Configuration & Peripheral Drivers */
 #include "pin_config.h"
 #include "nvic_config.h"
+#include "robot_config.h"
 #include "stm32f4xx_utils.h"
 
 /* External Component Libraries */
@@ -38,32 +39,6 @@
 #include "stm32f4xx_kalman.h"
 #include "stm32f4xx_lqr.h"
 #include "stm32f4xx_hc05.h"
-
-/* =========================================================================
- * Physical Constants & Control Tuning Defines
- * ========================================================================= */
-#define CONTROL_LOOP_FREQ_HZ        200.0f                          /*!< Control loop frequency: 200 Hz */
-#define CONTROL_LOOP_DT             (1.0f / CONTROL_LOOP_FREQ_HZ)   /*!< Sampling time dt: 0.005 s (5 ms) */
-
-#define DEG_TO_RAD                  (3.14159265f / 180.0f)          /*!< Conversion factor degrees to radians */
-#define RAD_TO_DEG                  (180.0f / 3.14159265f)          /*!< Conversion factor radians to degrees */
-
-/* Safety Failsafe Limits */
-#define ROBOT_FALLEN_ANGLE_DEG      35.0f                           /*!< Emergency cutoff if |pitch| > 35° */
-#define ROBOT_RECOVERY_ANGLE_DEG    10.0f                           /*!< Stable recovery angle range: [-10°, 10°] */
-#define ROBOT_STABLE_TIME_S         2.0f                            /*!< Required stable upright duration: 2.0 s */
-#define ROBOT_STABLE_TICKS       	((uint16_t)(ROBOT_STABLE_TIME_S * CONTROL_LOOP_FREQ_HZ)) 	/*!< 2.0s * 200Hz = 400 ticks */
-
-/* Motor & Actuator Parameters */
-#define BATTERY_VOLTAGE             12.0f                           /*!< Nominal battery pack voltage (V) */
-#define MOTOR_PWM_MAX_ARR           1999                            /*!< TIM3 ARR for 12.5 kHz PWM */
-#define MOTOR_DEADBAND_PWM          130                           	/*!< Deadband compensation count */
-
-/* Motion & Steering Targets */
-#define DRIVE_VELOCITY_TARGET       0.25f                           /*!< Target forward/reverse velocity (m/s) */
-#define STEERING_VOLTAGE_STEP       1.8f                            /*!< Differential turning voltage (V) */
-
-#define TELEMETRY_DECIMATION        8U                              /*!< Telemetry every 8 ticks (40 ms = 25 Hz) */
 
 /* =========================================================================
  * Global Hardware & Library Handles
@@ -78,12 +53,14 @@ static HC05_Device_t hc05;
  * ========================================================================= */
 static volatile float pitch_deg        = 0.0f;    /*!< Current estimated pitch angle (degrees) */
 static volatile float gyroY_dps       = 0.0f;    /*!< Calibrated pitch angular velocity (°/s) */
-static volatile float thetaOffset_deg = -0.95f; /*!< Mechanical balance equilibrium trim angle -> Optimal value */
+static volatile float thetaOffset_deg = THETA_OFFSET_DEFAULT_DEG; /*!< Mechanical balance equilibrium trim angle */
 static volatile float chassisPos_m    = 0.0f;    /*!< Chassis linear displacement x (m) */
 static volatile float chassisVel_m_s  = 0.0f;    /*!< Chassis linear velocity x_dot (m/s) */
-static volatile float voltage_va       = 0.0f;    /*!< Control balance voltage Va (V) */
-static volatile float steering_voltage = 0.0f;    /*!< Turning differential voltage (V) */
-static volatile bool  robotStateEnabled    = false;   /*!< Active balance control state flag */
+static volatile float voltage_va              = 0.0f;    /*!< Control balance voltage Va (V) */
+static volatile float steering_voltage        = 0.0f;    /*!< Smoothed turning differential voltage (V) */
+static volatile float target_vel_ref          = 0.0f;    /*!< Target linear velocity command from joystick (m/s) */
+static volatile float target_steering_voltage = 0.0f;    /*!< Target turning voltage command from joystick (V) */
+static volatile bool  robotStateEnabled       = false;   /*!< Active balance control state flag */
 static volatile uint8_t telemetry_flag = 0;       /*!< Flag to trigger Bluetooth telemetry in main */
 
 /* =========================================================================
@@ -91,6 +68,7 @@ static volatile uint8_t telemetry_flag = 0;       /*!< Flag to trigger Bluetooth
  * ========================================================================= */
 static void ControlLoop_Timer_Init(void);
 static int32_t Voltage_To_PWM(float voltage, float deadband);
+static void Robot_State_Reset(void);
 
 /* =========================================================================
  * Main Entry Point
@@ -180,7 +158,7 @@ int main(void)
      *   - Telemetry frame transmission to PC
      *   - Direction steering commands
      * ===================================================================== */
-    uint8_t rx_buffer[HC05_RX_BUFFER_SIZE];
+    uint8_t rx_buffer[CMD_MAX_LEN];
 
     while (1)
     {
@@ -203,40 +181,16 @@ int main(void)
                 thetaOffset_deg = HC05_Get_Setpoint(&hc05);
             }
 
-            /* Check if new Motion Direction Command was received */
-            if (HC05_Is_Direction_New(&hc05))
+            /* Check if new Joystick Control Command was received */
+            if (HC05_Is_Joystick_New(&hc05))
             {
-                HC05_DirectionCode_t dir = HC05_Get_Direction(&hc05);
-                switch (dir)
-                {
-                    case DIR_FORWARD:
-                        lqrController.vel_ref = DRIVE_VELOCITY_TARGET;
-                        steering_voltage = 0.0f;
-                        break;
+                int8_t vel_pct = 0;
+                int8_t turn_pct = 0;
+                HC05_Get_Joystick(&hc05, &vel_pct, &turn_pct);
 
-                    case DIR_REVERSED:
-                        lqrController.vel_ref = -DRIVE_VELOCITY_TARGET;
-                        steering_voltage = 0.0f;
-                        break;
-
-                    case DIR_LEFT:
-                        lqrController.vel_ref = 0.0f;
-                        steering_voltage = -STEERING_VOLTAGE_STEP;
-                        break;
-
-                    case DIR_RIGHT:
-                        lqrController.vel_ref = 0.0f;
-                        steering_voltage = STEERING_VOLTAGE_STEP;
-                        break;
-
-                    case DIR_NONE:
-                    default:
-                        lqrController.vel_ref = 0.0f;
-                        steering_voltage = 0.0f;
-                        /* Lock current chassis position to eliminate residual drift */
-                        lqrController.pos_ref = Motor_Get_Chassis_Position() * 0.001f;
-                        break;
-                }
+                /* Update target references; TIM2 (200 Hz) smoothly ramps vel_ref & steering_voltage */
+                target_vel_ref          = (float)vel_pct * (DRIVE_VELOCITY_MAX / 100.0f);
+                target_steering_voltage = (float)turn_pct * (STEERING_VOLTAGE_MAX / 100.0f);
             }
         }
 
@@ -283,7 +237,7 @@ static void ControlLoop_Timer_Init(void)
 }
 
 /* =========================================================================
- * Voltage to PWM Converter with Stiction Deadband Compensation
+ * Voltage to PWM Converter with Linear Stiction Deadband Compensation
  * ========================================================================= */
 static int32_t Voltage_To_PWM(float voltage, float deadband)
 {
@@ -292,14 +246,10 @@ static int32_t Voltage_To_PWM(float voltage, float deadband)
         return 0;
     }
 
-    /* Linear voltage-to-duty scaling: (V / Vbat) * ARR */
-    float duty = (fabsf(voltage) / BATTERY_VOLTAGE) * (float)MOTOR_PWM_MAX_ARR;
-
-    /* Add deadband compensation to overcome mechanical stiction */
-	if (fabs(duty) < deadband)
-	{
-		duty = deadband;
-	}
+    /* Linear deadband offset mapping: maps |voltage| in (0, Vbat] smoothly to (deadband, ARR].
+     * Preserves proportional LQR gain slope in the small-signal region instead of flat-clamping. */
+    float norm_v = fabsf(voltage) / BATTERY_VOLTAGE;
+    float duty   = deadband + norm_v * ((float)MOTOR_PWM_MAX_ARR - deadband);
 
     /* Saturation clamping */
     if (duty > (float)MOTOR_PWM_MAX_ARR)
@@ -309,6 +259,19 @@ static int32_t Voltage_To_PWM(float voltage, float deadband)
 
     int32_t pwm = (int32_t)duty;
     return (voltage > 0.0f) ? pwm : -pwm;
+}
+
+static void Robot_State_Reset(void)
+{
+    Motor_Encoder_Reset();
+    chassisPos_m            = 0.0f;
+    chassisVel_m_s          = 0.0f;
+    voltage_va              = 0.0f;
+    steering_voltage        = 0.0f;
+    target_vel_ref          = 0.0f;
+    target_steering_voltage = 0.0f;
+    lqrController.pos_ref   = 0.0f;
+    lqrController.vel_ref   = 0.0f; 
 }
 
 /* =========================================================================
@@ -361,15 +324,9 @@ void TIM2_IRQHandler(void)
 
             /* Reset 2-second stability countdown */
             s_stable_ticks = 0;
-
+            
             /* Continuously clear and hold position & velocity states at zero while fallen */
-            Motor_Encoder_Reset();
-            chassisPos_m    = 0.0f;
-            chassisVel_m_s  = 0.0f;
-            voltage_va       = 0.0f;
-            steering_voltage = 0.0f;
-            lqrController.pos_ref      = 0.0f;
-            lqrController.vel_ref      = 0.0f;  /* Clear target velocity to prevent sudden launch on upright */
+            Robot_State_Reset();
         }
         else if (!robotStateEnabled)
         {
@@ -383,13 +340,7 @@ void TIM2_IRQHandler(void)
                     robotStateEnabled = true;
                     s_stable_ticks  = 0;
 
-                    Motor_Encoder_Reset();
-                    chassisPos_m    = 0.0f;
-                    chassisVel_m_s  = 0.0f;
-                    voltage_va       = 0.0f;
-                    steering_voltage = 0.0f;
-                    lqrController.pos_ref      = 0.0f;
-                    lqrController.vel_ref      = 0.0f;
+                    Robot_State_Reset();
                     LED_BUILTIN_ON();       /* LED BuiltIn is ON when robot operates normally */
                 }
             }
@@ -400,11 +351,7 @@ void TIM2_IRQHandler(void)
             }
 
             /* While waiting for 2s stabilization, continuously hold encoders & states at 0 */
-            Motor_Encoder_Reset();
-            chassisPos_m    = 0.0f;
-            chassisVel_m_s  = 0.0f;
-            voltage_va       = 0.0f;
-            steering_voltage = 0.0f;
+            Robot_State_Reset();
             TB6612_Short_Brake();
         }
 
@@ -417,6 +364,16 @@ void TIM2_IRQHandler(void)
 			float vel_m_s = Motor_Get_Chassis_Linear_Velocity(CONTROL_LOOP_DT) * 0.001f;        // mm/s -> m/s
 			chassisPos_m   = pos_m;
 			chassisVel_m_s = vel_m_s;
+			
+			/* Smoothly ramp velocity reference and steering voltage to prevent sudden jerk on start/stop */
+			lqrController.vel_ref += VEL_REF_EMA_ALPHA * (target_vel_ref - lqrController.vel_ref);
+			steering_voltage      += STEER_REF_EMA_ALPHA * (target_steering_voltage - steering_voltage);
+
+			/* Float position reference while moving or during the ~0.61s EMA braking ramp. */
+            if (fabsf(lqrController.vel_ref) > VEL_REF_LOCK_THRESHOLD)
+            {
+                lqrController.pos_ref = pos_m;          // Keep position error at zero while driving or decelerating.
+            }
 			
             /* Convert angle and angular velocity to standard SI units */
             float theta_rad = pitch_error_deg * DEG_TO_RAD;
@@ -470,8 +427,8 @@ void DMA1_Stream6_IRQHandler(void)
 }
 
 /**
- * @brief  DMA1 Stream 5 Interrupt Handler for HC-05 Bluetooth RX DMA.
- *         (Disabled: RX reception is handled entirely by USART2 IDLE interrupt)
+ * @brief 	DMA1 Stream 5 Interrupt Handler for HC-05 Bluetooth RX DMA.
+ * @note   	Disabled if RX reception is handled entirely by USART2 IDLE interrupt
  */
 /*
 void DMA1_Stream5_IRQHandler(void)
