@@ -3,13 +3,14 @@
  * @author  Nam Nguyen Hai
  * @brief   Main application for STM32F401CCU6 Two-Wheeled Self-Balancing Robot.
  *
- * @details Implements a Linear Quadratic Regulator (LQR) full state-feedback
+ * @details Implements a 7-state MIMO Linear Quadratic Integral & Yaw Lock (LQR v2)
  *          controller running in a hard real-time 200 Hz (5 ms) timer interrupt (TIM2).
- *          Sensor fusion (MPU-6050 + Kalman Filter) and chassis odometry (Quadrature Encoders)
- *          feed the 4 continuous states [position, velocity, pitch angle, pitch rate]
- *          into the optimal control law:
+ *          Sensor fusion (MPU-6050 + Kalman Filter) and wheel odometry (Quadrature Encoders)
+ *          feed the 7 states [position, velocity, pitch angle, pitch rate, integrated position,
+ *          yaw angle delta, yaw rate delta_dot] into the decoupled control laws:
  *
- *              Va = - [ K1*(p - p_ref) + K2*(v - v_ref) + K3*(theta - theta_ref) + K4*omega ]
+ *              Va    = - [ K1*(p - p_ref) + K2*(v - v_ref) + K3*(theta - theta_ref) + K4*omega + K5*int_p ]
+ *              V_yaw = - [ K6*(delta - yaw_ref) + K7*(delta_dot - yaw_rate_ref) ]
  *
  *          The background loop handles online parameter tuning via Bluetooth (HC-05),
  *          remote directional steering and real-time IMU telemetry.
@@ -98,10 +99,19 @@ int main(void)
     /* 5. Initialize HC-05 Bluetooth Interface (USART2 @ 115200 baud) */
     HC05_Init(&hc05, NULL);
 
-    /* 6. Initialize LQR Controller Structure */
+    /* 6. Initialize 7-State LQR (LQI + Yaw Lock) Controller Structure */
     LQR_Init(&lqrController);
     lqrController.deadband_pwm = MOTOR_DEADBAND_PWM;
     lqrController.max_voltage  = BATTERY_VOLTAGE;
+
+    /* Pre-load initial 7 LQR gains into HC-05 structure so partial single-gain Bluetooth updates preserve other gains */
+    hc05.lqr.K1 = lqrController.K1;
+    hc05.lqr.K2 = lqrController.K2;
+    hc05.lqr.K3 = lqrController.K3;
+    hc05.lqr.K4 = lqrController.K4;
+    hc05.lqr.K5 = lqrController.K5;
+    hc05.lqr.K6 = lqrController.K6;
+    hc05.lqr.K7 = lqrController.K7;
 
     /* 7. Initialize Kalman Filter for Pitch Estimation */
     Kalman_Init(&kalmanFilter);
@@ -167,12 +177,12 @@ int main(void)
          * ----------------------------------------------------------------- */
         if (HC05_Receive_Frame(&hc05, rx_buffer))
         {
-            /* Check if new LQR Feedback Gains (K1..K4) were received */
+            /* Check if new 7-State LQR Feedback Gains (K1..K7) were received */
             if (HC05_Is_LQR_Parameter_New(&hc05))
             {
-                float k1, k2, k3, k4;
-                HC05_Get_LQR_Parameters(&hc05, &k1, &k2, &k3, &k4);
-                LQR_Set_Gains(&lqrController, k1, k2, k3, k4);
+                float k1, k2, k3, k4, k5, k6, k7;
+                HC05_Get_LQR_V2_Parameters(&hc05, &k1, &k2, &k3, &k4, &k5, &k6, &k7);
+                LQR_Set_Gains(&lqrController, k1, k2, k3, k4, k5, k6, k7);
             }
 
             /* Check if new Static Equilibrium Balance Setpoint (theta_offset) was received */
@@ -270,8 +280,7 @@ static void Robot_State_Reset(void)
     steering_voltage        = 0.0f;
     target_vel_ref          = 0.0f;
     target_steering_voltage = 0.0f;
-    lqrController.pos_ref   = 0.0f;
-    lqrController.vel_ref   = 0.0f; 
+    LQR_Reset_State(&lqrController);
 }
 
 /* =========================================================================
@@ -358,12 +367,22 @@ void TIM2_IRQHandler(void)
         /* 3. Compute and Apply LQR Actuation */
         if (robotStateEnabled)
         {
-			/* Update Wheel Encoders and Read Chassis Linear States */
+			/* Update Wheel Encoders and Read Chassis Linear & Lateral Yaw States */
 			Motor_Encoder_Update();
 			float pos_m   = Motor_Get_Chassis_Position() * 0.001f;                              // mm -> m
 			float vel_m_s = Motor_Get_Chassis_Linear_Velocity(CONTROL_LOOP_DT) * 0.001f;        // mm/s -> m/s
 			chassisPos_m   = pos_m;
 			chassisVel_m_s = vel_m_s;
+
+            /* Compute 6th and 7th states: Yaw angle delta (rad) and Yaw rate delta_dot (rad/s)
+             * According to Eq. (23): delta = (x_L - x_R) / d,  delta_dot = (v_L - v_R) / d */
+            float pos_L_m     = Motor_Get_Position(MOTOR_LEFT_SIDE)  * 0.001f;
+            float pos_R_m     = Motor_Get_Position(MOTOR_RIGHT_SIDE) * 0.001f;
+            float vel_L_m_s   = Motor_Get_Velocity(MOTOR_LEFT_SIDE,  CONTROL_LOOP_DT) * 0.001f;
+            float vel_R_m_s   = Motor_Get_Velocity(MOTOR_RIGHT_SIDE, CONTROL_LOOP_DT) * 0.001f;
+            float inv_d       = (lqrController.wheelbase_m > 0.001f) ? (1.0f / lqrController.wheelbase_m) : (1.0f / LQR_DEFAULT_WHEELBASE_M);
+            float delta_rad   = (pos_L_m - pos_R_m) * inv_d;
+            float delta_dot_r = (vel_L_m_s - vel_R_m_s) * inv_d;
 			
 			/* Smoothly ramp velocity reference and steering voltage to prevent sudden jerk on start/stop */
 			lqrController.vel_ref += VEL_REF_EMA_ALPHA * (target_vel_ref - lqrController.vel_ref);
@@ -373,19 +392,34 @@ void TIM2_IRQHandler(void)
             if (fabsf(lqrController.vel_ref) > VEL_REF_LOCK_THRESHOLD)
             {
                 lqrController.pos_ref = pos_m;          // Keep position error at zero while driving or decelerating.
+                LQR_Reset_Integral(&lqrController);     // Clear accumulated position integral while driving
             }
 			
             /* Convert angle and angular velocity to standard SI units */
             float theta_rad = pitch_error_deg * DEG_TO_RAD;
             float omega_rad = gyroY_dps * DEG_TO_RAD;
 
-            /* Compute baseline balance voltage Va (Volts) */
-            float v_bal = LQR_Compute(&lqrController, pos_m, vel_m_s, theta_rad, omega_rad);
+            /* Compute longitudinal balance voltage Va (Volts) using States 1..5 */
+            float v_bal = LQR_Compute(&lqrController, pos_m, vel_m_s, theta_rad, omega_rad, CONTROL_LOOP_DT);
             voltage_va = v_bal;
 
-            /* Differential steering mixer */
-            float v_left  = v_bal + steering_voltage;
-            float v_right = v_bal - steering_voltage;
+            /* Compute lateral yaw lock voltage V_yaw (Volts) using States 6..7:
+             * While manual joystick steering is active, float yaw_ref to current heading delta_rad;
+             * When joystick steering is released, lock heading at yaw_ref via K6 & K7. */
+            float v_yaw_lock = 0.0f;
+            if (fabsf(steering_voltage) > 0.05f)
+            {
+                lqrController.yaw_ref = delta_rad;
+                v_yaw_lock            = 0.0f;
+            }
+            else
+            {
+                v_yaw_lock = LQR_Compute_Yaw(&lqrController, delta_rad, delta_dot_r);
+            }
+
+            /* Differential steering & yaw-lock mixer */
+            float v_left  = v_bal + steering_voltage + v_yaw_lock;
+            float v_right = v_bal - steering_voltage - v_yaw_lock;
 
             /* Convert output voltage to PWM compare values */
             int32_t pwm_left  = Voltage_To_PWM(v_left,  lqrController.deadband_pwm);

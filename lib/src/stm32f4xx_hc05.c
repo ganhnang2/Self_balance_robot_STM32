@@ -24,8 +24,8 @@ static void HC05_Parse_Frame(HC05_Device_t* dev, uint8_t* buffer)
         return;
     }
 
-    // Case 1: Receive message as LQR parameters (K1, K2, K3, K4)
-    // Formats: "LQR:K1=-7.071\r\n", "LQR:K2=-27.967\r\n", "LQR:K3=-40.384\r\n", "LQR:K4=-3.563\r\n"
+    // Case 1: Receive message as LQR parameters (K1..K7)
+    // Formats: "LQR:K1=-29.280\r\n", ..., "LQR:K5=-1.692\r\n", "LQR:K6=3.337\r\n", "LQR:K7=0.483\r\n"
     if (strncmp((char*)buffer, "LQR:K", 5) == 0)
     {
         char* p = (char*)buffer + 5;
@@ -38,6 +38,9 @@ static void HC05_Parse_Frame(HC05_Device_t* dev, uint8_t* buffer)
             else if (idx == '2') dev->lqr.K2 = val;
             else if (idx == '3') dev->lqr.K3 = val;
             else if (idx == '4') dev->lqr.K4 = val;
+            else if (idx == '5') dev->lqr.K5 = val;
+            else if (idx == '6') dev->lqr.K6 = val;
+            else if (idx == '7') dev->lqr.K7 = val;
             else valid = 0;
 
             if (valid)
@@ -161,6 +164,9 @@ void HC05_Init(HC05_Device_t* dev, USART_Handle_t* usartConfig)
     dev->lqr.K2 = 0.0f;
     dev->lqr.K3 = 0.0f;
     dev->lqr.K4 = 0.0f;
+    dev->lqr.K5 = 0.0f;
+    dev->lqr.K6 = 0.0f;
+    dev->lqr.K7 = 0.0f;
     dev->lqr.isNew = 0;
     dev->setpoint.value = 0.0f;
     dev->setpoint.isNew = 0;
@@ -271,6 +277,24 @@ void HC05_Get_LQR_Parameters(HC05_Device_t* dev, float* K1, float* K2, float* K3
     if (K2 != NULL) *K2 = dev->lqr.K2;
     if (K3 != NULL) *K3 = dev->lqr.K3;
     if (K4 != NULL) *K4 = dev->lqr.K4;
+
+    dev->lqr.isNew = 0;
+}
+
+void HC05_Get_LQR_V2_Parameters(HC05_Device_t* dev, float* K1, float* K2, float* K3, float* K4, float* K5, float* K6, float* K7)
+{
+    if (dev == NULL)
+    {
+        return;
+    }
+
+    if (K1 != NULL) *K1 = dev->lqr.K1;
+    if (K2 != NULL) *K2 = dev->lqr.K2;
+    if (K3 != NULL) *K3 = dev->lqr.K3;
+    if (K4 != NULL) *K4 = dev->lqr.K4;
+    if (K5 != NULL) *K5 = dev->lqr.K5;
+    if (K6 != NULL) *K6 = dev->lqr.K6;
+    if (K7 != NULL) *K7 = dev->lqr.K7;
 
     dev->lqr.isNew = 0;
 }
