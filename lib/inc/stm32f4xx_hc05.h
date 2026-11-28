@@ -60,6 +60,9 @@ typedef struct {
     float   K2;     /*!< Velocity gain (p_dot) */
     float   K3;     /*!< Angle gain (theta) */
     float   K4;     /*!< Angular velocity gain (theta_dot) */
+    float   K5;     /*!< Integrated position gain (int_p) */
+    float   K6;     /*!< Yaw angle gain (delta) */
+    float   K7;     /*!< Yaw angular velocity gain (delta_dot) */
     uint8_t isNew;  /*!< Flag: 1 = new LQR parameters received, not yet consumed */
 } HC05_LQR_t;
 
@@ -159,7 +162,7 @@ uint8_t HC05_Send_Response_Frame(HC05_Device_t* dev, float setpoint, float x, fl
 void HC05_Send_AT_Command(HC05_Device_t* dev, const char* cmd);
 
 /**
- * @brief   Get the latest received LQR tuning parameters.
+ * @brief   Get the latest received LQR tuning parameters (4-state legacy getter).
  * @details Copies the stored K1, K2, K3, K4 values into the provided pointers
  *          and clears the new parameter flag.
  * @param   dev Pointer to HC05_Device_t instance.
@@ -170,6 +173,22 @@ void HC05_Send_AT_Command(HC05_Device_t* dev, const char* cmd);
  * @retval  None
  */
 void HC05_Get_LQR_Parameters(HC05_Device_t* dev, float* K1, float* K2, float* K3, float* K4);
+
+/**
+ * @brief   Get the latest received 7-state LQR v2 tuning parameters (K1..K7).
+ * @details Copies the stored K1..K7 values into the provided pointers
+ *          and clears the new parameter flag.
+ * @param   dev Pointer to HC05_Device_t instance.
+ * @param   K1  Pointer to store K1 value (can be NULL).
+ * @param   K2  Pointer to store K2 value (can be NULL).
+ * @param   K3  Pointer to store K3 value (can be NULL).
+ * @param   K4  Pointer to store K4 value (can be NULL).
+ * @param   K5  Pointer to store K5 value (can be NULL).
+ * @param   K6  Pointer to store K6 value (can be NULL).
+ * @param   K7  Pointer to store K7 value (can be NULL).
+ * @retval  None
+ */
+void HC05_Get_LQR_V2_Parameters(HC05_Device_t* dev, float* K1, float* K2, float* K3, float* K4, float* K5, float* K6, float* K7);
 
 /**
  * @brief   Check if new LQR tuning parameters have been received.
