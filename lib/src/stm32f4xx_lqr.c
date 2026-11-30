@@ -5,10 +5,12 @@
  */
 
 #include "stm32f4xx_lqr.h"
+#include <stddef.h>
+#include <math.h>
 
 void LQR_Init(LQR_t* lqr)
 {
-    if (lqr == (void*)0)
+    if (lqr == NULL)
     {
         return;
     }
@@ -20,32 +22,32 @@ void LQR_Init(LQR_t* lqr)
      *     Longitudinal (States 1..5): K1 = -30.5711, K2 = -33.4328, K3 = -48.8178, K4 = -0.5627, K5 = -4.9989
      *     Lateral Yaw  (States 6..7): K6 =   0.5622, K7 =   0.1023
      */
-    lqr->K1 = -30.5711f;        // -29.2797
+    lqr->K1 = -30.5711f;        // -30.5711
     lqr->K2 = -33.4328f;        // -33.4328
     lqr->K3 = -48.8178f;        // -48.8178
     lqr->K4 = -0.5627f;         // -0.5627
-    lqr->K5 = -7.7989f;         // -4.9989
-    lqr->K6 =  2.0622f;         // 0.5622
+    lqr->K5 = -5.063f;        // -7.7989
+    lqr->K6 =  8.063f;        	// 2.063  
     lqr->K7 =  0.1023f;         // 0.1023
 
     lqr->pos_ref      = 0.0f;
+    lqr->vel_target   = 0.0f;
+    lqr->vel_ramp     = 0.0f;
     lqr->vel_ref      = 0.0f;
     lqr->theta_ref    = 0.0f;
     lqr->yaw_ref      = 0.0f;
     lqr->yaw_rate_ref = 0.0f;
 
-    lqr->int_p        = 0.0f;
-    lqr->int_p_limit  = LQR_DEFAULT_INT_P_LIMIT;
+    lqr->int_pos       = 0.0f;
+    lqr->int_pos_limit = LQR_INT_X_MAX;
 
-    lqr->wheelbase_m     = LQR_DEFAULT_WHEELBASE_M;
-    lqr->max_voltage     = 12.0f;
-    lqr->max_yaw_voltage = LQR_DEFAULT_MAX_YAW_VOLTAGE;
-    lqr->deadband_pwm    = 50.0f;
+    lqr->max_voltage     = LQR_MAX_VOLTAGE;
+    lqr->max_yaw_voltage = LQR_MAX_YAW_VOLTAGE;
 }
 
 void LQR_Set_Gains(LQR_t* lqr, float k1, float k2, float k3, float k4, float k5, float k6, float k7)
 {
-    if (lqr == (void*)0)
+    if (lqr == NULL)
     {
         return;
     }
@@ -60,18 +62,29 @@ void LQR_Set_Gains(LQR_t* lqr, float k1, float k2, float k3, float k4, float k5,
 
 void LQR_Set_References(LQR_t* lqr, float pos_ref, float vel_ref, float theta_ref)
 {
-    if (lqr == (void*)0)
+    if (lqr == NULL)
     {
         return;
     }
-    lqr->pos_ref   = pos_ref;
-    lqr->vel_ref   = vel_ref;
-    lqr->theta_ref = theta_ref;
+    lqr->pos_ref    = pos_ref;
+    lqr->vel_target = vel_ref;
+    lqr->vel_ramp   = vel_ref;
+    lqr->vel_ref    = vel_ref;
+    lqr->theta_ref  = theta_ref;
+}
+
+void LQR_Set_Target_Velocity(LQR_t* lqr, float vel_target)
+{
+    if (lqr == NULL)
+    {
+        return;
+    }
+    lqr->vel_target = vel_target;
 }
 
 void LQR_Set_Yaw_References(LQR_t* lqr, float yaw_ref, float yaw_rate_ref)
 {
-    if (lqr == (void*)0)
+    if (lqr == NULL)
     {
         return;
     }
@@ -79,88 +92,149 @@ void LQR_Set_Yaw_References(LQR_t* lqr, float yaw_ref, float yaw_rate_ref)
     lqr->yaw_rate_ref = yaw_rate_ref;
 }
 
-void LQR_Reset_Integral(LQR_t* lqr)
+void LQR_Set_Max_Voltage(LQR_t* lqr, float max_voltage)
 {
-    if (lqr == (void*)0)
+	if (lqr == NULL)
     {
         return;
     }
-    lqr->int_p = 0.0f;
+    lqr->max_voltage = max_voltage;
+}
+
+void LQR_Reset_Integral(LQR_t* lqr)
+{
+    if (lqr == NULL)
+    {
+        return;
+    }
+    lqr->int_pos = 0.0f;
 }
 
 void LQR_Reset_State(LQR_t* lqr)
 {
-    if (lqr == (void*)0)
+    if (lqr == NULL)
     {
         return;
     }
     lqr->pos_ref      = 0.0f;
+    lqr->vel_target   = 0.0f;
+    lqr->vel_ramp     = 0.0f;
     lqr->vel_ref      = 0.0f;
     lqr->theta_ref    = 0.0f;
     lqr->yaw_ref      = 0.0f;
     lqr->yaw_rate_ref = 0.0f;
-    lqr->int_p        = 0.0f;
+    lqr->int_pos      = 0.0f;
 }
 
 float LQR_Compute(LQR_t* lqr, float p, float v, float theta, float omega, float dt)
 {
-    if (lqr == (void*)0)
+    if (lqr == NULL)
     {
         return 0.0f;
     }
 
-    /* Compute longitudinal state error terms */
-    float err_p     = p - lqr->pos_ref;
-    float err_v     = v - lqr->vel_ref;
-    float err_theta = theta - lqr->theta_ref;
-    float err_omega = omega; /* Desired pitch angular velocity is 0 */
-
-    /* Update 5th state (Discrete-time Euler integration of position error):
-     * x5[k] = x5[k-1] + (p[k] - pos_ref[k]) * dt
-     */
+    /* Unified Continuous Reference Trajectory Generator (Ramp + 1st-Order Filter S-curve):
+     *   1. Linear acceleration ramp: vel_target -> vel_ramp (clamped by LQR_ACCEL_MAX).
+     *   2. First-order smoothing:    vel_ramp   -> vel_ref  (time constant LQR_VEL_FILTER_TAU).
+     *   3. Trapezoidal integration:  pos_ref   += 0.5 * (vel_prev + vel_ref) * dt.
+     *   Note: pos_ref is preserved (never overwritten by p) so the robot always returns to
+     *         its original reference position after an external push. */
     if (dt > 0.0f)
     {
-        lqr->int_p += err_p * dt;
-
-        /* Anti-windup clamping on integrated position error */
-        if (lqr->int_p_limit > 0.0f)
+        float dv_max = LQR_ACCEL_MAX * dt;
+        if (lqr->vel_target > lqr->vel_ramp + dv_max)
         {
-            if (lqr->int_p > lqr->int_p_limit)
+            lqr->vel_ramp += dv_max;
+        }
+        else if (lqr->vel_target < lqr->vel_ramp - dv_max)
+        {
+            lqr->vel_ramp -= dv_max;
+        }
+        else
+        {
+            lqr->vel_ramp = lqr->vel_target;
+        }
+
+        float vel_prev = lqr->vel_ref;
+        float alpha    = dt / (LQR_VEL_FILTER_TAU + dt);
+        lqr->vel_ref  += alpha * (lqr->vel_ramp - lqr->vel_ref);
+
+        lqr->pos_ref  += 0.5f * (vel_prev + lqr->vel_ref) * dt;
+    }
+    else
+    {
+        lqr->vel_ramp = lqr->vel_target;
+        lqr->vel_ref  = lqr->vel_target;
+    }
+
+    /* Compute longitudinal state error terms & clamp err_pos to [-LQR_ERR_X_MAX, +LQR_ERR_X_MAX]
+     * so pitch balance (K3*theta) always dominates even when pushed far away from pos_ref. */
+    float err_pos = p - lqr->pos_ref;
+    if (err_pos > LQR_ERR_X_MAX)
+    {
+        err_pos = LQR_ERR_X_MAX;
+    }
+    else if (err_pos < -LQR_ERR_X_MAX)
+    {
+        err_pos = -LQR_ERR_X_MAX;
+    }
+
+    float err_vel   = v - lqr->vel_ref;
+    float err_theta = theta - lqr->theta_ref;
+    float err_omega = omega;    /* Desired pitch angular velocity is 0 */
+
+    /* Evaluate unsaturated control voltage before integral update for Clamping Anti-Windup */
+    float V_a_unsat = -(lqr->K1 * err_pos
+                      + lqr->K2 * err_vel
+                      + lqr->K3 * err_theta
+                      + lqr->K4 * err_omega
+                      + lqr->K5 * lqr->int_pos);
+
+    /* Update 5th state (Integrated position error) with Clamping Anti-Windup:
+     * Integrate only when motor voltage is unsaturated; clamped by +/-int_pos_limit. */
+    if (dt > 0.0f)
+    {
+        if (fabsf(V_a_unsat) < lqr->max_voltage)
+        {
+            lqr->int_pos += err_pos * dt;
+
+            if (lqr->int_pos_limit > 0.0f)
             {
-                lqr->int_p = lqr->int_p_limit;
+                if (lqr->int_pos > lqr->int_pos_limit)
+                {
+                    lqr->int_pos = lqr->int_pos_limit;
+                }
+                else if (lqr->int_pos < -lqr->int_pos_limit)
+                {
+                    lqr->int_pos = -lqr->int_pos_limit;
+                }
             }
-            else if (lqr->int_p < -lqr->int_p_limit)
-            {
-                lqr->int_p = -lqr->int_p_limit;
-            }
+
+            V_a_unsat = -(lqr->K1 * err_pos
+                        + lqr->K2 * err_vel
+                        + lqr->K3 * err_theta
+                        + lqr->K4 * err_omega
+                        + lqr->K5 * lqr->int_pos);
         }
     }
 
-    /* Longitudinal Control Law (States 1..5):
-     * Va = - [ K1*err_p + K2*err_v + K3*err_theta + K4*err_omega + K5*int_p ]
-     */
-    float u = -(lqr->K1 * err_p +
-                lqr->K2 * err_v +
-                lqr->K3 * err_theta +
-                lqr->K4 * err_omega +
-                lqr->K5 * lqr->int_p);
-
     /* Output voltage saturation */
-    if (u > lqr->max_voltage)
+    float V_a = V_a_unsat;
+    if (V_a > lqr->max_voltage)
     {
-        u = lqr->max_voltage;
+        V_a = lqr->max_voltage;
     }
-    else if (u < -lqr->max_voltage)
+    else if (V_a < -lqr->max_voltage)
     {
-        u = -lqr->max_voltage;
+        V_a = -lqr->max_voltage;
     }
 
-    return u;
+    return V_a;
 }
 
 float LQR_Compute_Yaw(LQR_t* lqr, float delta, float delta_dot)
 {
-    if (lqr == (void*)0)
+    if (lqr == NULL)
     {
         return 0.0f;
     }

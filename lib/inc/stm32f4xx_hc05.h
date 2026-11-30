@@ -18,6 +18,8 @@
  *                 - LQR gains: "LQR:K1=-7.071\r\n", "LQR:K2=-27.967\r\n", etc.
  *                 - Setpoint:  "SET:1.056\r\n" (balance setpoint angle in degrees)
  *                 - Joystick:  "J:vel,turn\r\n" (e.g. "J:75,-40\r\n", range [-100, 100])
+ *                 - Direction: "DIR:FORWARD\r\n", "DIR:REVERSED\r\n", "DIR:LEFT\r\n",
+ *                              "DIR:RIGHT\r\n", "DIR:NONE\r\n" (latched until STOP/NONE)
  *              2. STM32 -> PC (Data transmitted):
  *                 - IMU data: `IMU:Pitch,Roll,Ax,Ay,Az,Gx,Gy,Gz`
  *                   (e.g., "IMU:67.800,20.560,0.680,0.340,0.000,6.780,-9.560,-4.340\r\n")
@@ -52,7 +54,7 @@
  * @brief  Maximum size of the TX buffer (bytes)
  * @note   Used for transmitting data to HC-05
  */
-#define HC05_TX_BUFFER_SIZE     128U
+#define HC05_TX_BUFFER_SIZE     160U
 
 /* ==================== LQR Structure Definitions ==================== */
 typedef struct {
@@ -76,6 +78,23 @@ typedef struct {
     float   value;  /*!< Setpoint angle received from PC (degrees) */
     uint8_t isNew;  /*!< Flag: 1 = new setpoint received, not yet consumed */
 } HC05_Setpoint_t;
+
+/* ==================== HC-05 Telemetry Frame Structure ==================== */
+typedef struct {
+    float setpoint;      /*!< Mechanical balance equilibrium setpoint angle (degrees) */
+    float x;             /*!< Chassis linear displacement (meters) */
+    float x_dot;         /*!< Chassis linear velocity (m/s) */
+    float theta;         /*!< Actual estimated pitch angle (degrees) */
+    float theta_dot;     /*!< Actual pitch angular velocity (°/s) */
+    float Va;            /*!< Longitudinal balance control voltage (Volts) */
+    float delta_err_deg; /*!< Yaw / heading angle error (delta - yaw_ref) (degrees) */
+    float delta_dot_dps; /*!< Yaw / heading angular velocity (°/s) */
+    float V_yaw;         /*!< Differential yaw lock voltage (Volts) */
+    float int_pos;       /*!< Accumulated position integral int(p - pos_ref) dt (m*s) */
+    float pos_ref;       /*!< Reference linear position pos_ref (meters) */
+    float vel_ref;       /*!< Ramped reference linear velocity vel_ref (m/s) */
+    float err_pos;       /*!< Position tracking error (p - pos_ref) (meters) */
+} HC05_Telemetry_t;
 
 typedef struct {
     USART_Handle_t    usart;
@@ -137,19 +156,14 @@ uint8_t HC05_Send_ACK_Frame(HC05_Device_t* dev, uint8_t isOk);
 uint8_t HC05_Send_IMU_Frame(HC05_Device_t* dev, float targetAngle, float pitch, float ax, float ay, float az, float gx, float gy, float gz);
 
 /**
- * @brief   Send a Response/State data frame for analysis and logging.
- * @details Formats and sends Setpoint, Displacement x, Velocity x_dot, Pitch theta, Pitch Rate theta_dot, and Voltage Va.
- *          The frame format is: "RESP:setpoint,x,x_dot,theta,theta_dot,Va\r\n"
- * @param   dev       Pointer to HC05_Device_t instance.
- * @param   setpoint  Target angle for balancing (degrees).
- * @param   x         Chassis linear position/displacement (meters).
- * @param   x_dot     Chassis linear velocity (m/s).
- * @param   theta     Actual pitch angle (degrees).
- * @param   theta_dot Actual pitch angular velocity (°/s).
- * @param   Va        Motor balance control voltage (Volts).
- * @retval  uint8_t The number of bytes successfully transmitted.
+ * @brief   Send a full 13-field Response/State telemetry frame from an HC05_Telemetry_t struct.
+ * @details Frame format:
+ *          "RESP:setpoint,x,x_dot,theta,theta_dot,Va,delta_err_deg,delta_dot_dps,V_yaw,int_pos,pos_ref,vel_ref,err_pos\r\n"
+ * @param   dev   Pointer to HC05_Device_t instance.
+ * @param   data  Pointer to HC05_Telemetry_t containing the telemetry snapshot to transmit.
+ * @retval  uint8_t The number of bytes successfully transmitted (0 if DMA busy or invalid args).
  */
-uint8_t HC05_Send_Response_Frame(HC05_Device_t* dev, float setpoint, float x, float x_dot, float theta, float theta_dot, float Va);
+uint8_t HC05_Send_Response_Frame(HC05_Device_t* dev, const HC05_Telemetry_t* data);
 
 /**
  * @brief   Send a raw AT command to the HC-05 module.

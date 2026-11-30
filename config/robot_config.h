@@ -34,24 +34,25 @@
 
 /* =========================================================================
  * Equilibrium & Mechanical Trim Parameters
- * ========================================================================= */
-#define THETA_OFFSET_DEFAULT_DEG    0.00f                           /*!< Default mechanical center-of-mass trim angle (degrees) */
+ * ========================================================================= */                          
+#define ROBOT_OFFSET_DEG			0.00f							/*!< Default mechanical center-of-mass trim angle (degrees) */
+#define ROBOT_WHEELBASE_M			0.185f							/*!< Distance between two wheels (meters) */
 
 /* =========================================================================
  * Actuator & Motor Driver Parameters (TB6612 + Coreless/DC Motor)
  * ========================================================================= */
 #define BATTERY_VOLTAGE             12.0f                           /*!< Nominal battery pack voltage (V) */
-#define MOTOR_PWM_MAX_ARR           1999                            /*!< TIM3 ARR period register (12.5 kHz PWM frequency) */
-#define MOTOR_DEADBAND_PWM          50                              /*!< PWM deadband count to overcome mechanical friction */
+#define MOTOR_PWM_MAX_ARR           2000                            /*!< TIM3 ARR period register (12.5 kHz PWM frequency) */
+#define MOTOR_L_DEADBAND_PWM        50.000f                        /*!< PWM deadband count to overcome mechanical friction (75% * 0.85V) */
+#define MOTOR_R_DEADBAND_PWM        50.000f                        /*!< PWM deadband count to overcome mechanical friction (75% * 0.6V) */
 
 /* =========================================================================
  * Joystick Remote Control Limits & Reference Smoothing (Proportional Mapping)
  * ========================================================================= */
-#define DRIVE_VELOCITY_MAX              0.20f                       /*!< Max forward/reverse velocity at 100% joystick (m/s) */
+#define DRIVE_VELOCITY_MAX              0.2f                        /*!< Max forward/reverse velocity at 100% joystick (m/s) */
 #define STEERING_VOLTAGE_MAX            1.8f                        /*!< Max differential steering voltage at 100% joystick (V) */
-#define VEL_REF_EMA_ALPHA               0.03f                       /*!< Velocity reference smoothing factor @ 200 Hz (~160 ms tau) */
-#define STEER_REF_EMA_ALPHA             0.05f                       /*!< Steering voltage smoothing factor @ 200 Hz (~100 ms tau) */
 #define VEL_REF_LOCK_THRESHOLD          0.005f                      /*!< Velocity ref threshold below which position lock engages (m/s) */
+#define MOTION_WATCHDOG_TIMEOUT_S       20UL                        /*!< Auto-stop watchdog timeout if no new motion command arrives (s) */
 
 #endif /* ROBOT_CONFIG_H_ */
 

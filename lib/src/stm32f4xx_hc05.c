@@ -94,6 +94,54 @@ static void HC05_Parse_Frame(HC05_Device_t* dev, uint8_t* buffer)
             dev->joystick.isNew = 1;
         }
     }
+    // Case 4: Discrete latched direction commands from PC GUI
+    // Formats: "DIR:FORWARD", "DIR:REVERSED", "DIR:LEFT", "DIR:RIGHT", "DIR:NONE" (or "DIR:STOP")
+    // Motion stays active continuously until "DIR:NONE" / "DIR:STOP" (or a new command) is received.
+    else if (strncmp((char*)buffer, "DIR:", 4) == 0)
+    {
+        const char* dir = (const char*)buffer + 4;
+        uint8_t valid = 1;
+
+        if (strcmp(dir, "FORWARD") == 0)
+        {
+            dev->joystick.velPercent  = 100;
+            dev->joystick.turnPercent = 0;
+        }
+        else if (strcmp(dir, "REVERSED") == 0 || strcmp(dir, "BACKWARD") == 0)
+        {
+            dev->joystick.velPercent  = -100;
+            dev->joystick.turnPercent = 0;
+        }
+        else if (strcmp(dir, "LEFT") == 0)
+        {
+            dev->joystick.velPercent  = 0;
+            dev->joystick.turnPercent = -100;
+        }
+        else if (strcmp(dir, "RIGHT") == 0)
+        {
+            dev->joystick.velPercent  = 0;
+            dev->joystick.turnPercent = 100;
+        }
+        else if (strcmp(dir, "NONE") == 0 || strcmp(dir, "STOP") == 0)
+        {
+            dev->joystick.velPercent  = 0;
+            dev->joystick.turnPercent = 0;
+        }
+        else
+        {
+            valid = 0;
+        }
+
+        if (valid)
+        {
+            dev->joystick.isNew = 1;
+            HC05_Send_ACK_Frame(dev, 1);
+        }
+        else
+        {
+            HC05_Send_ACK_Frame(dev, 0);
+        }
+    }
 }
 
 void HC05_Send_AT_Command(HC05_Device_t* dev, const char* cmd)
@@ -217,9 +265,9 @@ uint8_t HC05_Send_IMU_Frame(HC05_Device_t* dev, float targetAngle, float pitch, 
     return state;
 }
 
-uint8_t HC05_Send_Response_Frame(HC05_Device_t* dev, float setpoint, float x, float x_dot, float theta, float theta_dot, float Va)
+uint8_t HC05_Send_Response_Frame(HC05_Device_t* dev, const HC05_Telemetry_t* data)
 {
-    if (dev == NULL)
+    if (dev == NULL || data == NULL)
     {
         return 0;
     }
@@ -232,7 +280,12 @@ uint8_t HC05_Send_Response_Frame(HC05_Device_t* dev, float setpoint, float x, fl
     }
 
     uint8_t state = 0;
-    int len = snprintf(dev->txBuffer, (size_t)HC05_TX_BUFFER_SIZE, "RESP:%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\r\n", setpoint, x, x_dot, theta, theta_dot, Va);
+    int len = snprintf(dev->txBuffer, (size_t)HC05_TX_BUFFER_SIZE,
+                       "RESP:%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f,%.2f,%.3f,%.4f,%.3f,%.3f,%.4f\r\n",
+                       data->setpoint, data->x, data->x_dot,
+                       data->theta, data->theta_dot, data->Va,
+                       data->delta_err_deg, data->delta_dot_dps, data->V_yaw,
+                       data->int_pos, data->pos_ref, data->vel_ref, data->err_pos);
     
     if (len > 0 && (uint32_t)len < HC05_TX_BUFFER_SIZE)
     {

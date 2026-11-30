@@ -25,7 +25,7 @@ void TB6612_Init(void)
 
     /* fTIM3 = SystemCoreClock / (PSC + 1)
      * fPWM  = fTIM3 / (ARR + 1)  => ARR = fTIM3 / fPWM - 1 
-	 * Clock source: fSystem = 25MHz, PRES = 0 and fPWM = 12.5kHz -> ARR = 2000 */
+	 * Clock source: fSystem = 25MHz, PRES = 0 and fPWM = 12.5kHz -> ARR = 1999 */
     TIM3->PSC  = PWM_PRES_VAL;
     TIM3->ARR  = (SystemCoreClock / (PWM_PRES_VAL + 1) / PWM_FREQ) - 1;
 
