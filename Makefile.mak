@@ -16,12 +16,12 @@
 #   	- make debug_server	: Establish a connector to the st-link v2 programmer/debugger								#
 #		- make debug_gdb	: Debug using the arm-none-eabi-gdb command line tool.										#
 # 3. 	User can configure to enable semihosting, freertos if use by changing this below defined flag to 1				#
-# 4. 	In the src folder, user must have a program which contains main() function. If not, the compiler will cause 	#
+# 4. 	In the project root, user must have a program which contains main() function. If not, the compiler will cause 	#
 #		errors. Defaultly, the program main.c which stores main() function.												#
 #=======================================================================================================================#
 
 #=======================================USER CONFIGURATION===========================================#
-# Default test program to compile in src/
+# Default test program to compile in project root
 APP_NAME ?= main
 # Select compilation mode (Default: 0 - No Semihosting)
 USE_SEMIHOSTING ?= 0
@@ -32,7 +32,6 @@ HEAP_FILE ?= heap_4
 
 #===============================================DIRECTORIES=========================================#
 # Source Files
-SRC_DIR = src
 LIB_SRC_DIR = lib/src
 DRIVER_SRC_DIR = driver/src
 CONFIG_DIR = config
@@ -110,8 +109,8 @@ LDFLAGS += --specs=nano.specs
 endif
 
 #=====================================SOURCE FILES===================================================#
-# Scan for .c files in folder component/
-APP_SRC = $(SRC_DIR)/$(APP_NAME).c
+# Application entry point in project root
+APP_SRC = $(APP_NAME).c
 
 # Gather source files: Scan for .c files
 SUPPORT_SRCS = $(wildcard $(STARTUP_DIR)/*.c) \
@@ -122,7 +121,7 @@ SUPPORT_SRCS = $(wildcard $(STARTUP_DIR)/*.c) \
 # Compile syscalls.c when NOT using Semihosting.
 # syscalls.c lives in the project root
 ifeq ($(USE_SEMIHOSTING), 0)
-APP_SRC += $(SRC_DIR)/syscalls.c
+APP_SRC += syscalls.c
 endif
 
 # Compile FreeRTOS files to run 
@@ -139,8 +138,8 @@ SRCS = $(APP_SRC) $(SUPPORT_SRCS)
 # 1. Run filter function: Filter out all .c files in $(SRCS) 
 # -> This only takes .c files and avoids accidentally taking other files like .s, .txt, etc.
 # 2. Run substitute function: The % character acts as a "stem" to store the filename part.
-# Make takes the first word: src/main.c. It matches with %.c -> Make saves the stem % = src/main
-# Assembles the found % into build/%.o -> Result created: build/src/main.o
+# Make takes the first word: main.c. It matches with %.c -> Make saves the stem % = main
+# Assembles the found % into build/%.o -> Result created: build/main.o
 # 3. Finally assigned to C_OBJS
 C_OBJS = $(patsubst %.c, $(BUILD_DIR)/%.o, $(filter %.c, $(SRCS)))
 OBJS = $(C_OBJS)
@@ -154,7 +153,7 @@ $(BUILD_DIR):
 
 # Rule to compile .c files to .o files
 # mkdir -p $(dir $@): Create the directory path of the target $(BUILD_DIR)/%.o
-# Example: for build/src/main.o, it creates the build/src directory
+# Example: for build/lib/src/stm32f4xx_lqr.o, it creates the build/lib/src directory
 $(BUILD_DIR)/%.o: %.c
 	@mkdir -p $(dir $@)
 	@echo "  CC      $<"
