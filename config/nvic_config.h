@@ -9,7 +9,7 @@
 #ifndef NVIC_CONFIG_H_
 #define NVIC_CONFIG_H_
 
-#include "stm32f4xx.h"
+#include "stm32f4xx_driver.h"
 #include "core_cm4.h"
 
 /* =========================================================================

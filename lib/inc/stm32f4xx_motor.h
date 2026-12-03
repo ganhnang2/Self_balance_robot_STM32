@@ -18,7 +18,7 @@
 #ifndef STM32F4XX_MOTOR_H_
 #define STM32F4XX_MOTOR_H_
 
-#include "stm32f4xx.h"
+#include "stm32f4xx_driver.h"
 #include <stdint.h>
 
 /* =========================================================================

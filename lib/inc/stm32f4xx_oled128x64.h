@@ -21,7 +21,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
-#include "stm32f4xx.h"
+#include "stm32f4xx_driver.h"
 
 #ifdef __cplusplus
 extern "C" {

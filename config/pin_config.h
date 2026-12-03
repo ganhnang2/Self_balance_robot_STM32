@@ -9,7 +9,7 @@
 #ifndef PIN_CONFIG_H_
 #define PIN_CONFIG_H_
 
-#include "stm32f4xx.h"
+#include "stm32f4xx_driver.h"
 #include "stm32f4xx_gpio.h"
 
 /* =========================================================================
