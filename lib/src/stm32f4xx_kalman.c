@@ -3,15 +3,6 @@
  * @author  Nguyen Hai Nam (Ported from Kristian Lauszus - TKJ Electronics)
  * @brief   2D Linear Kalman Filter implementation for IMU Sensor Fusion.
  *
- * @note
- * 1. State equations:
- * - x_k = A * x_(k-1) + B * u_k
- * - z_k = H * x_k
- * - Measurement Measurement Covariance Matrix: Q = [k->Q_angle*dt 		0		]
- *													[		0		k->Q_bias*dt]
- * - Measurement Noise Covariance Matrix: R = [k->R_measure]
- * 2. Prediction:
- * - 
  */
 
 #include "stm32f4xx_kalman.h"
@@ -39,13 +30,13 @@
 void Kalman_Init(Kalman_t *k) {
     /* Default tuning values for MPU6050 on self-balancing robots */
 	// Q_angle = 0.001f, Q_bias = 0.003f, R_measure = 0.03f (From the manufacturer)
-    k->Q_angle   = 0.0005f;
-    k->Q_bias    = 0.008f;
-    k->R_measure = 1.5f;
+    //k->Q_angle   = 0.0005f;
+    //k->Q_bias    = 0.008f;
+    //k->R_measure = 1.5f;
 	
-	// k->Q_angle   = 0.0001f;
-    // k->Q_bias    = 0.0008f;
-    // k->R_measure = 1.5f;
+	k->Q_angle   = 0.0001f;
+    k->Q_bias    = 0.0008f;
+    k->R_measure = 1.5f;
 
 	/* Two states: angle, bias */
 	// x =  [k->angle, k->bias]

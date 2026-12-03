@@ -322,9 +322,9 @@ class RobotControllerWindow(QtWidgets.QMainWindow):
         self.lbl_last_ack.setStyleSheet("color: #4CAF50; font-weight: bold; font-size: 12px;")
         info_layout.addWidget(self.lbl_last_ack)
 
-        # Chế độ Deadman switch
+        # Chế độ Deadman switch (mặc định TẮT: giữ lệnh chạy liên tục cho đến khi bấm DỪNG / Space)
         self.chk_deadman = QtWidgets.QCheckBox("Nhả phím tự động DỪNG (Deadman's Switch)")
-        self.chk_deadman.setChecked(True)
+        self.chk_deadman.setChecked(False)
         self.chk_deadman.setStyleSheet("font-size: 12px; font-weight: bold; color: #FFD54F;")
         self.chk_deadman.setToolTip("Khi BẬT: Giữ phím W/A/S/D để chạy, thả phím xe sẽ tự động gửi lệnh DIR:NONE để dừng.")
         info_layout.addWidget(self.chk_deadman)

@@ -40,22 +40,18 @@ extern "C" {
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "robot_config.h"
 
 /**
  * @brief Default anti-windup clamping limit for integrated position state int_p (m*s).
  */
-#define LQR_INT_X_MAX               1.5f           /*!< Max |int_pos| (m*s) for slope/offset compensation */
+#define LQR_INT_X_MAX               2.5f           /*!< Max |int_pos| (m*s) for slope/offset compensation */
 
 /**
  * @brief Maximum allowed position tracking error |p - pos_ref| (meters) for stall/tipping safety.
  */
-#define LQR_ERR_X_MAX               1.0f           /*!< Max |err_pos| (m) so pitch balance always dominates */
+#define LQR_ERROR_X_MAX               0.2f           /*!< Max |err_pos| (m) so pitch balance always dominates */
 
-/**
- * @brief Reference trajectory generator parameters (Ramp + First-Order Filter S-curve).
- */
-#define LQR_ACCEL_MAX               0.25f           /*!< Maximum linear acceleration ramp rate (m/s^2) */
-#define LQR_VEL_FILTER_TAU          0.35f           /*!< First-order velocity smoothing time constant tau_v (s) */
 
 /**
  * @brief Default saturation limit for differential yaw lock voltage |V_yaw| (Volts).
@@ -77,11 +73,9 @@ typedef struct {
     float K6;               /*!< Yaw / heading angle delta gain (V/rad) */
     float K7;               /*!< Yaw / heading angular rate delta_dot gain (V/(rad/s)) */
 
-    /* Unified continuous reference states */
-    float pos_ref;          /*!< Desired linear position p_ref (meters), integrated via trapezoidal rule */
-    float vel_target;       /*!< Target linear velocity command (m/s) before trajectory shaping */
-    float vel_ramp;         /*!< Acceleration-clamped intermediate velocity (m/s) */
-    float vel_ref;          /*!< S-curve smoothed instantaneous reference velocity (m/s) used by LQR */
+    /* Reference states (supplied by application FSM in main.c) */
+    float pos_ref;          /*!< Desired linear position p_ref (meters) */
+    float vel_ref;          /*!< Desired linear velocity v_ref (m/s) */
     float theta_ref;        /*!< Desired tilt angle trim theta_ref (radians) */
     float yaw_ref;          /*!< Desired heading / yaw angle delta_ref (radians) */
     float yaw_rate_ref;     /*!< Desired heading / yaw angular rate delta_dot_ref (rad/s) */
@@ -94,11 +88,6 @@ typedef struct {
     float max_voltage;      /*!< Maximum motor voltage Va (default: 12.0f V) */
     float max_yaw_voltage;  /*!< Maximum differential yaw lock voltage V_yaw (default: 4.0f V) */
 } LQR_t;
-
-/**
- * @brief Type alias for backward compatibility with LQR_V2_t code
- */
-typedef LQR_t LQR_V2_t;
 
 /**
  * @brief  Initialize LQR controller with nominal 7-state gains and parameters.
@@ -141,13 +130,6 @@ void LQR_Set_Yaw_References(LQR_t* lqr, float yaw_ref, float yaw_rate_ref);
  * @param  lqr: Pointer to LQR_t instance.
  */
 void LQR_Reset_Integral(LQR_t* lqr);
-
-/**
- * @brief  Update target linear velocity (ramped smoothly inside LQR_Compute using LQR_ACCEL_MAX).
- * @param  lqr:        Pointer to LQR_t instance.
- * @param  vel_target: Desired target linear velocity in m/s.
- */
-void LQR_Set_Target_Velocity(LQR_t* lqr, float vel_target);
 
 /**
  * @brief  Update the maximum motor output voltage

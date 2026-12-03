@@ -89,9 +89,9 @@ static void HC05_Parse_Frame(HC05_Device_t* dev, uint8_t* buffer)
             if (turn > 100)  turn = 100;
             if (turn < -100) turn = -100;
 
-            dev->joystick.velPercent  = (int8_t)vel;
-            dev->joystick.turnPercent = (int8_t)turn;
-            dev->joystick.isNew = 1;
+            dev->control.velPercent  = (int8_t)vel;
+            dev->control.turnPercent = (int8_t)turn;
+            dev->control.isNew = 1;
         }
     }
     // Case 4: Discrete latched direction commands from PC GUI
@@ -104,28 +104,28 @@ static void HC05_Parse_Frame(HC05_Device_t* dev, uint8_t* buffer)
 
         if (strcmp(dir, "FORWARD") == 0)
         {
-            dev->joystick.velPercent  = 100;
-            dev->joystick.turnPercent = 0;
+            dev->control.velPercent  = 100;
+            dev->control.turnPercent = 0;
         }
         else if (strcmp(dir, "REVERSED") == 0 || strcmp(dir, "BACKWARD") == 0)
         {
-            dev->joystick.velPercent  = -100;
-            dev->joystick.turnPercent = 0;
+            dev->control.velPercent  = -100;
+            dev->control.turnPercent = 0;
         }
         else if (strcmp(dir, "LEFT") == 0)
         {
-            dev->joystick.velPercent  = 0;
-            dev->joystick.turnPercent = -100;
+            dev->control.velPercent  = 0;
+            dev->control.turnPercent = -100;
         }
         else if (strcmp(dir, "RIGHT") == 0)
         {
-            dev->joystick.velPercent  = 0;
-            dev->joystick.turnPercent = 100;
+            dev->control.velPercent  = 0;
+            dev->control.turnPercent = 100;
         }
         else if (strcmp(dir, "NONE") == 0 || strcmp(dir, "STOP") == 0)
         {
-            dev->joystick.velPercent  = 0;
-            dev->joystick.turnPercent = 0;
+            dev->control.velPercent  = 0;
+            dev->control.turnPercent = 0;
         }
         else
         {
@@ -134,7 +134,7 @@ static void HC05_Parse_Frame(HC05_Device_t* dev, uint8_t* buffer)
 
         if (valid)
         {
-            dev->joystick.isNew = 1;
+            dev->control.isNew = 1;
             HC05_Send_ACK_Frame(dev, 1);
         }
         else
@@ -205,9 +205,9 @@ void HC05_Init(HC05_Device_t* dev, USART_Handle_t* usartConfig)
     dev->queue.head = 0;
     dev->queue.tail = 0;
     dev->queue.count = 0;
-    dev->joystick.velPercent = 0;
-    dev->joystick.turnPercent = 0;
-    dev->joystick.isNew = 0;
+    dev->control.velPercent = 0;
+    dev->control.turnPercent = 0;
+    dev->control.isNew = 0;
     dev->lqr.K1 = 0.0f;
     dev->lqr.K2 = 0.0f;
     dev->lqr.K3 = 0.0f;
@@ -310,7 +310,7 @@ uint8_t HC05_Receive_Frame(HC05_Device_t* dev, uint8_t* buffer)
     {
         dev->lqr.isNew = 0;
         dev->setpoint.isNew = 0;
-        dev->joystick.isNew = 0;
+        dev->control.isNew = 0;
 
         HC05_Parse_Frame(dev, (uint8_t*)target);
         return true;
@@ -361,16 +361,16 @@ uint8_t HC05_Is_LQR_Parameter_New(HC05_Device_t* dev)
     return dev->lqr.isNew;
 }
 
-uint8_t HC05_Is_Joystick_New(HC05_Device_t* dev)
+uint8_t HC05_Is_Control_Command_New(HC05_Device_t* dev)
 {
     if (dev == NULL)
     {
         return 0;
     }
-    return dev->joystick.isNew;
+    return dev->control.isNew;
 }
 
-void HC05_Get_Joystick(HC05_Device_t* dev, int8_t* velPercent, int8_t* turnPercent)
+void HC05_Get_Control_Command(HC05_Device_t* dev, int8_t* velPercent, int8_t* turnPercent)
 {
     if (dev == NULL)
     {
@@ -379,13 +379,13 @@ void HC05_Get_Joystick(HC05_Device_t* dev, int8_t* velPercent, int8_t* turnPerce
 
     if (velPercent != NULL)
     {
-        *velPercent = dev->joystick.velPercent;
+        *velPercent = dev->control.velPercent;
     }
     if (turnPercent != NULL)
     {
-        *turnPercent = dev->joystick.turnPercent;
+        *turnPercent = dev->control.turnPercent;
     }
-    dev->joystick.isNew = 0;
+    dev->control.isNew = 0;
 }
 
 uint8_t HC05_Is_Setpoint_New(HC05_Device_t* dev)

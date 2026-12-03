@@ -26,13 +26,11 @@ void LQR_Init(LQR_t* lqr)
     lqr->K2 = -33.4328f;        // -33.4328
     lqr->K3 = -48.8178f;        // -48.8178
     lqr->K4 = -0.5627f;         // -0.5627
-    lqr->K5 = -5.063f;        // -7.7989
+    lqr->K5 = -2.063f;        // -7.7989, -5.063
     lqr->K6 =  8.063f;        	// 2.063  
     lqr->K7 =  0.1023f;         // 0.1023
 
     lqr->pos_ref      = 0.0f;
-    lqr->vel_target   = 0.0f;
-    lqr->vel_ramp     = 0.0f;
     lqr->vel_ref      = 0.0f;
     lqr->theta_ref    = 0.0f;
     lqr->yaw_ref      = 0.0f;
@@ -67,19 +65,8 @@ void LQR_Set_References(LQR_t* lqr, float pos_ref, float vel_ref, float theta_re
         return;
     }
     lqr->pos_ref    = pos_ref;
-    lqr->vel_target = vel_ref;
-    lqr->vel_ramp   = vel_ref;
     lqr->vel_ref    = vel_ref;
     lqr->theta_ref  = theta_ref;
-}
-
-void LQR_Set_Target_Velocity(LQR_t* lqr, float vel_target)
-{
-    if (lqr == NULL)
-    {
-        return;
-    }
-    lqr->vel_target = vel_target;
 }
 
 void LQR_Set_Yaw_References(LQR_t* lqr, float yaw_ref, float yaw_rate_ref)
@@ -117,8 +104,6 @@ void LQR_Reset_State(LQR_t* lqr)
         return;
     }
     lqr->pos_ref      = 0.0f;
-    lqr->vel_target   = 0.0f;
-    lqr->vel_ramp     = 0.0f;
     lqr->vel_ref      = 0.0f;
     lqr->theta_ref    = 0.0f;
     lqr->yaw_ref      = 0.0f;
@@ -133,50 +118,16 @@ float LQR_Compute(LQR_t* lqr, float p, float v, float theta, float omega, float 
         return 0.0f;
     }
 
-    /* Unified Continuous Reference Trajectory Generator (Ramp + 1st-Order Filter S-curve):
-     *   1. Linear acceleration ramp: vel_target -> vel_ramp (clamped by LQR_ACCEL_MAX).
-     *   2. First-order smoothing:    vel_ramp   -> vel_ref  (time constant LQR_VEL_FILTER_TAU).
-     *   3. Trapezoidal integration:  pos_ref   += 0.5 * (vel_prev + vel_ref) * dt.
-     *   Note: pos_ref is preserved (never overwritten by p) so the robot always returns to
-     *         its original reference position after an external push. */
-    if (dt > 0.0f)
-    {
-        float dv_max = LQR_ACCEL_MAX * dt;
-        if (lqr->vel_target > lqr->vel_ramp + dv_max)
-        {
-            lqr->vel_ramp += dv_max;
-        }
-        else if (lqr->vel_target < lqr->vel_ramp - dv_max)
-        {
-            lqr->vel_ramp -= dv_max;
-        }
-        else
-        {
-            lqr->vel_ramp = lqr->vel_target;
-        }
-
-        float vel_prev = lqr->vel_ref;
-        float alpha    = dt / (LQR_VEL_FILTER_TAU + dt);
-        lqr->vel_ref  += alpha * (lqr->vel_ramp - lqr->vel_ref);
-
-        lqr->pos_ref  += 0.5f * (vel_prev + lqr->vel_ref) * dt;
-    }
-    else
-    {
-        lqr->vel_ramp = lqr->vel_target;
-        lqr->vel_ref  = lqr->vel_target;
-    }
-
-    /* Compute longitudinal state error terms & clamp err_pos to [-LQR_ERR_X_MAX, +LQR_ERR_X_MAX]
-     * so pitch balance (K3*theta) always dominates even when pushed far away from pos_ref. */
+    /* Compute longitudinal state error terms & clamp err_pos to [-LQR_ERROR_X_MAX, +LQR_ERROR_X_MAX]
+     * so pitch balance (K3*theta) always dominates. */
     float err_pos = p - lqr->pos_ref;
-    if (err_pos > LQR_ERR_X_MAX)
+    if (err_pos > LQR_ERROR_X_MAX)
     {
-        err_pos = LQR_ERR_X_MAX;
+        err_pos = LQR_ERROR_X_MAX;
     }
-    else if (err_pos < -LQR_ERR_X_MAX)
+    else if (err_pos < -LQR_ERROR_X_MAX)
     {
-        err_pos = -LQR_ERR_X_MAX;
+        err_pos = -LQR_ERROR_X_MAX;
     }
 
     float err_vel   = v - lqr->vel_ref;
@@ -190,8 +141,7 @@ float LQR_Compute(LQR_t* lqr, float p, float v, float theta, float omega, float 
                       + lqr->K4 * err_omega
                       + lqr->K5 * lqr->int_pos);
 
-    /* Update 5th state (Integrated position error) with Clamping Anti-Windup:
-     * Integrate only when motor voltage is unsaturated; clamped by +/-int_pos_limit. */
+    /* Update 5th state (Integrated position error) with Clamping Anti-Windup */
     if (dt > 0.0f)
     {
         if (fabsf(V_a_unsat) < lqr->max_voltage)

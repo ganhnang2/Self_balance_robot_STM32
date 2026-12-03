@@ -103,7 +103,7 @@ typedef struct {
     char              rxBuffer[HC05_RX_BUFFER_SIZE];
     HC05_LQR_t        lqr;
     HC05_Setpoint_t   setpoint;
-    HC05_Controller_t joystick;
+    HC05_Controller_t control;
 } HC05_Device_t;
 
 /**
@@ -213,22 +213,22 @@ void HC05_Get_LQR_V2_Parameters(HC05_Device_t* dev, float* K1, float* K2, float*
 uint8_t HC05_Is_LQR_Parameter_New(HC05_Device_t* dev);
 
 /**
- * @brief   Check if new joystick control commands have been received.
- * @details Returns 1 if a joystick command frame was parsed in the last received frame.
+ * @brief   Check if a new motion/direction control command has been received.
+ * @details Returns 1 if a control signal frame ("J:vel,turn" or "DIR:...") was parsed in the last received frame.
  * @param   dev Pointer to HC05_Device_t instance.
- * @retval  uint8_t 1 (true) if new joystick commands are available, 0 otherwise.
+ * @retval  uint8_t 1 (true) if a new control command is available, 0 otherwise.
  */
-uint8_t HC05_Is_Joystick_New(HC05_Device_t* dev);
+uint8_t HC05_Is_Control_Command_New(HC05_Device_t* dev);
 
 /**
- * @brief   Get the latest joystick control commands.
- * @details Returns stored velocity and steering percentages [-100, 100] and clears the isNew flag.
+ * @brief   Get the latest motion/direction control command signals.
+ * @details Returns stored velocity and turning percentages [-100, 100] and clears the isNew flag.
  * @param   dev         Pointer to HC05_Device_t instance.
  * @param   velPercent  Pointer to store forward/backward velocity percentage [-100, 100].
  * @param   turnPercent Pointer to store turning percentage [-100, 100].
  * @retval  None
  */
-void HC05_Get_Joystick(HC05_Device_t* dev, int8_t* velPercent, int8_t* turnPercent);
+void HC05_Get_Control_Command(HC05_Device_t* dev, int8_t* velPercent, int8_t* turnPercent);
 
 /**
  * @brief   Check if a new setpoint has been received.
