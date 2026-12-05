@@ -263,6 +263,21 @@ void USART_Read_DMA(USART_Handle_t *pUSARTHandle, uint8_t *buffer, uint32_t nByt
 void USART_Read_Until_Idle_DMA(USART_Handle_t *pUSARTHandle, uint8_t *buffer, uint32_t nBytes);
 
 /**
+ * @brief  						- Read data continuously into a circular buffer using DMA + IDLE interrupt.
+ *
+ * @note   						- Supports USART1 (DMA2_Stream5) and USART2 (DMA1_Stream5).
+ * @note						- DMA runs indefinitely in Circular mode (HT/TC/IDLE interrupts wake the application)
+ * 								  so bytes are never dropped even if a higher-priority ISR blocks the CPU.
+ *
+ * @param  pUSARTHandle 		- Pointer to a USART_Handle_t structure.
+ * @param  buffer 				- Pointer to the circular RX ring buffer.
+ * @param  nBytes 				- Size of the circular RX ring buffer in bytes.
+ *
+ * @return 						- None
+ */
+void USART_Read_Circular_DMA(USART_Handle_t *pUSARTHandle, uint8_t *buffer, uint32_t nBytes);
+
+/**
  * @brief  						- Sending floating-point values according to the IEEE 754 standard 
  *
  * @note   						- This function is only supported after user enabled DMA Controller.

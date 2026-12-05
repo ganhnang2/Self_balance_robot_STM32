@@ -663,11 +663,17 @@ void USART_Read_Until_Idle_IT(USART_Handle_t *pUSARTHandle, uint8_t *buffer, uin
 		// Update the variable
 		pUSARTHandle->pRxBuffer = buffer;
 		pUSARTHandle->RxLen = nBytes;	
+
+		// Ensure DMA RX request is disabled when using interrupt-driven reception
+		pUSARTHandle->pUSARTx->CR3 &= ~(1 << USART_CR3_DMAR_Pos);
 		
-		// Clear IDLE flag by software sequence: read SR then DR
-		volatile uint32_t dummy = pUSARTHandle->pUSARTx->SR;
-		dummy = pUSARTHandle->pUSARTx->DR;
-		(void)dummy;
+		// Clear IDLE flag only if set (avoid discarding a newly arrived byte in DR)
+		if (pUSARTHandle->pUSARTx->SR & ((1 << USART_SR_IDLE_Pos) | (1 << USART_SR_ORE_Pos)))
+		{
+			volatile uint32_t dummy = pUSARTHandle->pUSARTx->SR;
+			dummy = pUSARTHandle->pUSARTx->DR;
+			(void)dummy;
+		}
 		
 		// Enable USART IDLE and RXNE interrupt
 		pUSARTHandle->pUSARTx->CR1 |= (1 << USART_CR1_IDLEIE_Pos) | (1 << USART_CR1_RXNEIE_Pos);	
@@ -1002,6 +1008,82 @@ void USART_Read_Until_Idle_DMA(USART_Handle_t *pUSARTHandle, uint8_t *buffer, ui
 	}
 }
 
+void USART_Read_Circular_DMA(USART_Handle_t *pUSARTHandle, uint8_t *buffer, uint32_t nBytes)
+{
+	if (nBytes == 0 || buffer == NULL || pUSARTHandle == NULL)
+	{
+		return;
+	}
+
+	pUSARTHandle->RxState   = USART_STATE_BUSY;
+	pUSARTHandle->RxLen     = nBytes;
+	pUSARTHandle->pRxBuffer = buffer;
+
+	// Disable byte-by-byte RXNE interrupt (DMA handles every byte autonomously)
+	pUSARTHandle->pUSARTx->CR1 &= ~(1 << USART_CR1_RXNEIE_Pos);
+
+	// Clear any pending IDLE / ORE / FE / NE flags before starting DMA
+	volatile uint32_t dummy = pUSARTHandle->pUSARTx->SR;
+	dummy = pUSARTHandle->pUSARTx->DR;
+	(void)dummy;
+
+	if (pUSARTHandle->pUSARTx == USART1)
+	{
+		DMA2_Stream5->CR &= ~(1 << DMA_SxCR_EN_Pos);
+		while (DMA2_Stream5->CR & (1 << DMA_SxCR_EN_Pos));
+
+		DMA2->HIFCR = (1 << DMA_HIFCR_CTCIF5_Pos) | (1 << DMA_HIFCR_CHTIF5_Pos) |
+		              (1 << DMA_HIFCR_CTEIF5_Pos) | (1 << DMA_HIFCR_CDMEIF5_Pos) |
+		              (1 << DMA_HIFCR_CFEIF5_Pos);
+
+		DMA2_Stream5->NDTR = nBytes;
+		DMA2_Stream5->PAR  = (uint32_t)&(pUSARTHandle->pUSARTx->DR);
+		DMA2_Stream5->M0AR = (uint32_t)buffer;
+
+		DMA2_Stream5->CR &= ~((0x03 << DMA_SxCR_DIR_Pos) | (0x07 << DMA_SxCR_CHSEL_Pos) |
+		                      (0x03 << DMA_SxCR_MSIZE_Pos) | (0x03 << DMA_SxCR_PSIZE_Pos) |
+		                      (1 << DMA_SxCR_PINC_Pos));
+		DMA2_Stream5->CR |= (0x04 << DMA_SxCR_CHSEL_Pos) |
+		                    (1 << DMA_SxCR_MINC_Pos) |
+		                    (1 << DMA_SxCR_CIRC_Pos) |
+		                    (1 << DMA_SxCR_HTIE_Pos) |
+		                    (1 << DMA_SxCR_TCIE_Pos) |
+		                    (1 << DMA_SxCR_TEIE_Pos);
+
+		pUSARTHandle->pUSARTx->CR3 |= (1 << USART_CR3_DMAR_Pos);
+		DMA2_Stream5->CR |= (1 << DMA_SxCR_EN_Pos);
+	}
+	else if (pUSARTHandle->pUSARTx == USART2)
+	{
+		DMA1_Stream5->CR &= ~(1 << DMA_SxCR_EN_Pos);
+		while (DMA1_Stream5->CR & (1 << DMA_SxCR_EN_Pos));
+
+		DMA1->HIFCR = (1 << DMA_HIFCR_CTCIF5_Pos) | (1 << DMA_HIFCR_CHTIF5_Pos) |
+		              (1 << DMA_HIFCR_CTEIF5_Pos) | (1 << DMA_HIFCR_CDMEIF5_Pos) |
+		              (1 << DMA_HIFCR_CFEIF5_Pos);
+
+		DMA1_Stream5->NDTR = nBytes;
+		DMA1_Stream5->PAR  = (uint32_t)&(pUSARTHandle->pUSARTx->DR);
+		DMA1_Stream5->M0AR = (uint32_t)buffer;
+
+		DMA1_Stream5->CR &= ~((0x03 << DMA_SxCR_DIR_Pos) | (0x07 << DMA_SxCR_CHSEL_Pos) |
+		                      (0x03 << DMA_SxCR_MSIZE_Pos) | (0x03 << DMA_SxCR_PSIZE_Pos) |
+		                      (1 << DMA_SxCR_PINC_Pos));
+		DMA1_Stream5->CR |= (0x04 << DMA_SxCR_CHSEL_Pos) |
+		                    (1 << DMA_SxCR_MINC_Pos) |
+		                    (1 << DMA_SxCR_CIRC_Pos) |
+		                    (1 << DMA_SxCR_HTIE_Pos) |
+		                    (1 << DMA_SxCR_TCIE_Pos) |
+		                    (1 << DMA_SxCR_TEIE_Pos);
+
+		pUSARTHandle->pUSARTx->CR3 |= (1 << USART_CR3_DMAR_Pos);
+		DMA1_Stream5->CR |= (1 << DMA_SxCR_EN_Pos);
+	}
+
+	// Enable USART IDLE interrupt (stays enabled continuously in circular mode)
+	pUSARTHandle->pUSARTx->CR1 |= (1 << USART_CR1_IDLEIE_Pos);
+}
+
 /**
  * @brief  						- Get the state of USART conversion.
  *
@@ -1117,8 +1199,18 @@ void USART_IRQHandling(USART_Handle_t *pUSARTHandle)
 		volatile uint32_t dummy = pUSARTHandle->pUSARTx->SR;
 		dummy = pUSARTHandle->pUSARTx->DR;
 		(void)dummy;
+
+		// Circular DMA mode: keep IDLEIE and DMA stream running continuously
+		if (pUSARTHandle->pUSARTx->CR3 & (1 << USART_CR3_DMAR_Pos))
+		{
+			if ((pUSARTHandle->pUSARTx == USART1 && (DMA2_Stream5->CR & (1 << DMA_SxCR_CIRC_Pos))) ||
+			    (pUSARTHandle->pUSARTx == USART2 && (DMA1_Stream5->CR & (1 << DMA_SxCR_CIRC_Pos))))
+			{
+				return;
+			}
+		}
 		
-		// 2. Disable IDLEIE interrupt
+		// 2. Disable IDLEIE interrupt (Normal DMA or Interrupt mode)
 		pUSARTHandle->pUSARTx->CR1 &= ~(1 << USART_CR1_IDLEIE_Pos);
 		
 		/************************************DMA*****************************/
@@ -1188,7 +1280,6 @@ void USART_IRQHandling(USART_Handle_t *pUSARTHandle)
 		/*******************************Interrupt******************************/
 		else
 		{
-			(pUSARTHandle->pRxBuffer)++;
 			*pUSARTHandle->pRxBuffer = '\0'; 								// Add the NULL character
 			pUSARTHandle->pUSARTx->CR1 &= ~(1 << USART_CR1_RXNEIE_Pos); 	// Disable RXNE interrupt
 		}
@@ -1335,25 +1426,35 @@ void USART2_TX_DMA_IRQHandling(USART_Handle_t *pUSARTHandle)
 void USART2_RX_DMA_IRQHandling(USART_Handle_t *pUSARTHandle)
 {
 	uint32_t temp1, temp2;
+	uint8_t isCircular = (DMA1_Stream5->CR & (1 << DMA_SxCR_CIRC_Pos)) ? 1U : 0U;
+
 	/**************************************USART2_RX (DMA1 Stream 5)***************************************/
 	// Let's check Transfer complete (TCIE)
 	temp1 = DMA1->HISR & (1 << DMA_HISR_TCIF5_Pos);
 	temp2 = DMA1_Stream5->CR & (1 << DMA_SxCR_TCIE_Pos); 
 	if (temp1 && temp2)
 	{
-		pUSARTHandle->RxState = USART_STATE_IDLE;		// Clear the flag RxState to indicate that RX is free
-		DMA1->HIFCR = (1 << DMA_HIFCR_CTCIF5_Pos) | (1 << DMA_HIFCR_CHTIF5_Pos);	// Clear TC and HT flags
-		DMA1_Stream5->CR &= ~((1 << DMA_SxCR_TEIE_Pos) | (1 << DMA_SxCR_HTIE_Pos) | (1 << DMA_SxCR_TCIE_Pos));		// Disable interrupt
-		DMA1_Stream5->CR &= ~(1 << DMA_SxCR_EN_Pos);	// Disable DMA1_Stream5
-
-		// Disable IDLE interrupt if it was enabled
-		if (pUSARTHandle->pUSARTx->CR1 & (1 << USART_CR1_IDLEIE_Pos))
+		if (isCircular)
 		{
-			pUSARTHandle->pUSARTx->CR1 &= ~(1 << USART_CR1_IDLEIE_Pos);
-			// Clear IDLE flag by software sequence: read SR then DR
-			volatile uint32_t dummy = pUSARTHandle->pUSARTx->SR;
-			dummy = pUSARTHandle->pUSARTx->DR;
-			(void)dummy;
+			// Circular mode: only clear TC flag; keep DMA stream and IDLEIE running
+			DMA1->HIFCR = (1 << DMA_HIFCR_CTCIF5_Pos);
+		}
+		else
+		{
+			pUSARTHandle->RxState = USART_STATE_IDLE;		// Clear the flag RxState to indicate that RX is free
+			DMA1->HIFCR = (1 << DMA_HIFCR_CTCIF5_Pos) | (1 << DMA_HIFCR_CHTIF5_Pos);	// Clear TC and HT flags
+			DMA1_Stream5->CR &= ~((1 << DMA_SxCR_TEIE_Pos) | (1 << DMA_SxCR_HTIE_Pos) | (1 << DMA_SxCR_TCIE_Pos));		// Disable interrupt
+			DMA1_Stream5->CR &= ~(1 << DMA_SxCR_EN_Pos);	// Disable DMA1_Stream5
+
+			// Disable IDLE interrupt if it was enabled
+			if (pUSARTHandle->pUSARTx->CR1 & (1 << USART_CR1_IDLEIE_Pos))
+			{
+				pUSARTHandle->pUSARTx->CR1 &= ~(1 << USART_CR1_IDLEIE_Pos);
+				// Clear IDLE flag by software sequence: read SR then DR
+				volatile uint32_t dummy = pUSARTHandle->pUSARTx->SR;
+				dummy = pUSARTHandle->pUSARTx->DR;
+				(void)dummy;
+			}
 		}
 	}
 	
@@ -1362,7 +1463,7 @@ void USART2_RX_DMA_IRQHandling(USART_Handle_t *pUSARTHandle)
 	temp2 = DMA1_Stream5->CR & (1 << DMA_SxCR_HTIE_Pos); 
 	if (temp1 && temp2)
 	{
-		DMA1->HIFCR = 1 << DMA_HIFCR_CHTIF5_Pos; 		// Clear HTIF flag 
+		DMA1->HIFCR = (1 << DMA_HIFCR_CHTIF5_Pos); 		// Clear HTIF flag 
 	}
 	
 	// Let's check Transfer Error (TEIE)
@@ -1371,8 +1472,11 @@ void USART2_RX_DMA_IRQHandling(USART_Handle_t *pUSARTHandle)
 	if (temp1 && temp2)
 	{
 		DMA1->HIFCR = (1 << DMA_HIFCR_CTEIF5_Pos) | (1 << DMA_HIFCR_CDMEIF5_Pos) | (1 << DMA_HIFCR_CFEIF5_Pos);
-		DMA1_Stream5->CR &= ~((1 << DMA_SxCR_TEIE_Pos) | (1 << DMA_SxCR_HTIE_Pos) | (1 << DMA_SxCR_TCIE_Pos));
-		DMA1_Stream5->CR &= ~(1 << DMA_SxCR_EN_Pos);
-		pUSARTHandle->RxState = USART_STATE_IDLE;
+		if (!isCircular)
+		{
+			DMA1_Stream5->CR &= ~((1 << DMA_SxCR_TEIE_Pos) | (1 << DMA_SxCR_HTIE_Pos) | (1 << DMA_SxCR_TCIE_Pos));
+			DMA1_Stream5->CR &= ~(1 << DMA_SxCR_EN_Pos);
+			pUSARTHandle->RxState = USART_STATE_IDLE;
+		}
 	}
 }

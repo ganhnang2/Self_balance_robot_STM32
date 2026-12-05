@@ -218,8 +218,11 @@ void HC05_Init(HC05_Device_t* dev, USART_Handle_t* usartConfig)
     dev->lqr.isNew = 0;
     dev->setpoint.value = 0.0f;
     dev->setpoint.isNew = 0;
+    dev->rxReadPos = 0;
+    dev->rxLineIdx = 0;
     memset(dev->rxBuffer, 0, sizeof(dev->rxBuffer));
-    USART_Read_Until_Idle_IT(&dev->usart, (uint8_t*)dev->rxBuffer, HC05_RX_BUFFER_SIZE);
+    memset(dev->rxLineBuf, 0, sizeof(dev->rxLineBuf));
+    USART_Read_Circular_DMA(&dev->usart, (uint8_t*)dev->rxBuffer, HC05_RX_BUFFER_SIZE);
 }
 
 uint8_t HC05_Send_ACK_Frame(HC05_Device_t* dev, uint8_t isOk)
@@ -407,6 +410,64 @@ float HC05_Get_Setpoint(HC05_Device_t* dev)
     return dev->setpoint.value;
 }
 
+/**
+ * @brief   	Internal helper for processing received frames.
+ * @details 	Drains newly arrived bytes from the circular DMA RX buffer into the command queue.
+ * @note
+ * 1. Safe to call from both USART2_IRQHandler (IDLE) and DMA1_Stream5_IRQHandler (HT/TC) since both
+ *    share the exact same NVIC preemption priority (NVIC_PRIO_HC05_BLUETOOTH_RX) and never preempt each other.
+ * 2. Uses a two-pointer technique:
+ *    - writePos: Tracks the current write index updated by DMA.
+ *    - readPos:  Reads each byte sequentially until reaching writePos.
+ */
+static void HC05_Process_RX_DMA(HC05_Device_t* dev)
+{
+    if (dev == NULL)
+    {
+        return;
+    }
+	
+    uint16_t dma_remaining = (uint16_t)DMA1_Stream5->NDTR;
+    uint16_t writePos = (uint16_t)(HC05_RX_BUFFER_SIZE - dma_remaining);
+    if (writePos >= HC05_RX_BUFFER_SIZE)
+    {
+        writePos = 0;
+    }
+
+    while (dev->rxReadPos != writePos)
+    {
+        char c = dev->rxBuffer[dev->rxReadPos];
+        dev->rxReadPos++;
+        if (dev->rxReadPos >= HC05_RX_BUFFER_SIZE)
+        {
+            dev->rxReadPos = 0;
+        }
+
+        if (c == '\n')
+        {
+            // Frame terminator detected -> push completed command line to queue
+            if (dev->rxLineIdx > 0)
+            {
+                dev->rxLineBuf[dev->rxLineIdx] = '\0';
+                Queue_Push_Cmd(&dev->queue, dev->rxLineBuf);
+                dev->rxLineIdx = 0;
+            }
+        }
+        else if (c != '\r' && c != '\0')
+        {
+            if (dev->rxLineIdx < (CMD_MAX_LEN - 1))
+            {
+                dev->rxLineBuf[dev->rxLineIdx++] = c;
+            }
+            else
+            {
+                // Avoid buffer overflow if a long invalid string contains no '\n'
+                dev->rxLineIdx = 0;
+            }
+        }
+    }
+}
+
 // This handler must be invoked inside the corresponding USART IRQHandler by the application
 void HC05_IRQ_Handler(HC05_Device_t* dev)
 {
@@ -415,52 +476,14 @@ void HC05_IRQ_Handler(HC05_Device_t* dev)
         return;
     }
 
-    uint8_t prevState = (USART_Get_State(&dev->usart, USART_RX_MODE) == USART_STATE_BUSY);
-    
+    uint8_t isIdle = ((dev->usart.pUSARTx->SR & (1 << USART_SR_IDLE_Pos)) &&
+                      (dev->usart.pUSARTx->CR1 & (1 << USART_CR1_IDLEIE_Pos))) ? 1U : 0U;
+
     USART_IRQHandling(&dev->usart);
-    
-    uint8_t currState = (USART_Get_State(&dev->usart, USART_RX_MODE) == USART_STATE_IDLE);
-    
-    // When a frame transfer completes (IDLE line detected), state transitions from BUSY to IDLE
-    if (prevState && currState)
+
+    if (isIdle)
     {
-        // Static buffer stores the frame segments that don't terminate with '\n' character among IDLE events 
-        static char lineBuf[CMD_MAX_LEN];
-        static uint8_t lineIdx = 0;
-
-        for (uint32_t i = 0; i < HC05_RX_BUFFER_SIZE && dev->rxBuffer[i] != '\0'; i++)
-        {
-            char c = dev->rxBuffer[i];
-
-            if (c == '\n')
-            {
-                // Frame terminator detected -> Pack the data and push it to the queue
-                if (lineIdx > 0)
-                {
-                    lineBuf[lineIdx] = '\0';
-                    Queue_Push_Cmd(&dev->queue, lineBuf);
-                    lineIdx = 0;
-                }
-            }
-            else if (c != '\r')
-            {
-                // Accumulate each character into lineBuf (ignore '\r') 
-                if (lineIdx < (CMD_MAX_LEN - 1))
-                {
-                    lineBuf[lineIdx++] = c;
-                }
-                else
-                {
-                   
-                    // Avoid buffer overflow if a long invalid string contains no '\n' 
-                    lineIdx = 0;
-                }
-            }
-        }
-        
-        // Clear the hardware RX buffer and enable the next reception
-        memset(dev->rxBuffer, 0, sizeof(dev->rxBuffer));
-        USART_Read_Until_Idle_IT(&dev->usart, (uint8_t*)dev->rxBuffer, HC05_RX_BUFFER_SIZE);
+        HC05_Process_RX_DMA(dev);
     }
 }
 
@@ -483,20 +506,6 @@ void HC05_RX_DMA_IRQHandler(HC05_Device_t* dev)
         return;
     }
 
-    uint8_t prevState = (USART_Get_State(&dev->usart, USART_RX_MODE) == USART_STATE_BUSY);
-
     USART2_RX_DMA_IRQHandling(&dev->usart);
-
-    uint8_t currState = (USART_Get_State(&dev->usart, USART_RX_MODE) == USART_STATE_IDLE);
-
-    // If DMA buffer was filled completely (TC triggered before IDLE)
-    if (prevState && currState)
-    {
-        if (dev->rxBuffer[0] != '\0')
-        {
-            Queue_Push_Cmd(&dev->queue, dev->rxBuffer);
-        }
-        memset(dev->rxBuffer, 0, sizeof(dev->rxBuffer));
-        USART_Read_Until_Idle_DMA(&dev->usart, (uint8_t*)dev->rxBuffer, HC05_RX_BUFFER_SIZE);
-    }
+    HC05_Process_RX_DMA(dev);
 }

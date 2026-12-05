@@ -57,7 +57,7 @@
  *  	Default 0.15 is a reasonable starting point for Δt ≈ 10 ms.
  *  	Tune upward if the velocity response feels sluggish.
  */
-#define MOTOR_EMA_ALPHA             0.0375f   /* Need fast response: 0.05 */
+#define MOTOR_EMA_ALPHA             0.0375f   /* Need smooth response: 0.0375 */
 
 /* =========================================================================
  * Encoder State Structure

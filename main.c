@@ -126,7 +126,8 @@ int main(void)
 	}
 	
 	// Initialize MPU-6050 6-DoF IMU (Fast Mode 400 kHz on I2C2)
-	// HC05_Init();
+	// OLED_Init();
+	// OLED_DMA_Init();
 
     // Keep the robot stationary and upright during this 1-second phase!
     for (uint8_t i = 0; i < 6; i++)
@@ -214,10 +215,6 @@ int main(void)
                         if (robotMode == ROBOT_MODE_MOVING)
                         {
                             robotMode = ROBOT_MODE_BRAKING;
-                        }
-                        else
-                        {
-                            robotMode = ROBOT_MODE_HOLDING;
                         }
                     }
                     else
@@ -536,7 +533,7 @@ void TIM2_IRQHandler(void)
             TB6612_Control_Motors(pwm_left, pwm_right);
         }
 
-        //. Decimate Telemetry Flag for Background Loop 
+        // Decimate Telemetry Flag for Background Loop 
         telemetry_div++;
         if (telemetry_div >= TELEMETRY_DECIMATION)
         {
@@ -565,15 +562,12 @@ void DMA1_Stream6_IRQHandler(void)
 }
 
 /**
- * @brief 	DMA1 Stream 5 Interrupt Handler for HC-05 Bluetooth RX DMA.
- * @note   	Disabled if RX reception is handled entirely by USART2 IDLE interrupt
+ * @brief 	DMA1 Stream 5 Interrupt Handler for HC-05 Bluetooth RX DMA (Circular HT/TC).
  */
-/*
 void DMA1_Stream5_IRQHandler(void)
 {
     HC05_RX_DMA_IRQHandler(&hc05);
 }
-*/
 
 /**
  * @brief 	DMA1 Stream 7 Interrupt Handler for OLED SSD1306

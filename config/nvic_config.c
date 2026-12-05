@@ -27,8 +27,8 @@ void NVIC_Config_HC05(void)
     NVIC_SetPriority(USART2_IRQn, NVIC_PRIO_HC05_BLUETOOTH_RX);
     NVIC_EnableIRQ(USART2_IRQn);
 
-    // NVIC_SetPriority(DMA1_Stream5_IRQn, NVIC_PRIO_HC05_BLUETOOTH_RX);
-    // NVIC_EnableIRQ(DMA1_Stream5_IRQn);
+    NVIC_SetPriority(DMA1_Stream5_IRQn, NVIC_PRIO_HC05_BLUETOOTH_RX);
+    NVIC_EnableIRQ(DMA1_Stream5_IRQn);
 	
     /* Level 2: Medium priority for Bluetooth IMU Frame sending (DMA1 Stream 6 TX) */
     NVIC_SetPriority(DMA1_Stream6_IRQn, NVIC_PRIO_HC05_BLUETOOTH_TX);

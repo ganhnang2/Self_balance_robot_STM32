@@ -47,25 +47,17 @@
 #define MOTOR_R_DEADBAND_PWM        50.000f                        /*!< PWM deadband count to overcome mechanical friction (75% * 0.6V) */
 
 /* =========================================================================
- * Joystick Remote Control Limits & Reference Smoothing (Proportional Mapping)
+ * Remote Control Limits & Reference Smoothing (Proportional Mapping)
  * ========================================================================= */
-#define DRIVE_VELOCITY_MAX              0.2f                        /*!< Max forward/reverse velocity at 100% joystick (m/s) = 65% * the theoritical largest voltage = 0.65 *  0.732 ~= 0.5 m/s */
+#define DRIVE_VELOCITY_MAX              0.35f                       /*!< Max forward/reverse velocity at 100% joystick (m/s) = 65% * the theoritical largest voltage = 0.65 *  0.732 ~= 0.5 m/s */
 #define STEERING_VOLTAGE_MAX            1.8f                        /*!< Max differential steering voltage at 100% joystick (V) */
 #define VEL_REF_LOCK_THRESHOLD          0.005f                      /*!< Velocity ref threshold below which position lock engages (m/s) */
 #define MOTION_WATCHDOG_TIMEOUT_S       20UL                        /*!< Auto-stop watchdog timeout if no new motion command arrives (s) */
+#define ACCEL_MAX               		0.4f           				/*!< Maximum linear acceleration ramp rate (m/s^2) */
 
-/**
- * @brief Reference trajectory generator parameters (Ramp + First-Order Filter S-curve).
- *
- * @note  Tuning guide for LQR_VEL_FILTER_TAU (tau_v):
- *        - Small  (0.05 - 0.15 s): Phan hoi nhanh, dung gon, it tron; nhung gan giong Ramp thang
- *                                  -> de giat va nga goc lon hon luc de-pa/phanh.
- *        - Medium (0.20 - 0.35 s): Can bang giua do muot S-curve va do nhay dieu khien.
- *        - Large  (0.50 - 1.00 s): De-pa rat em, nhung tre lenh ro ret va truot tron dai khi nha nut dung.
- */
-#define ACCEL_MAX               0.4f           	/*!< Maximum linear acceleration ramp rate (m/s^2) */
-#define VEL_FILTER_TAU          0.2f            /*!< First-order velocity smoothing time constant tau_v (s) */
-
+/* =========================================================================
+ * ROBOT OPERATION STATES 
+ * ========================================================================= */
 typedef enum {
     ROBOT_MODE_HOLDING = 0,
     ROBOT_MODE_MOVING,

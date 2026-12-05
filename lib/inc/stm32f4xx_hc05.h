@@ -48,7 +48,7 @@
  * @brief  Maximum size of the RX buffer (bytes)
  * @note   Used for receiving data from HC-05
  */
-#define HC05_RX_BUFFER_SIZE     100U
+#define HC05_RX_BUFFER_SIZE     128U
 
 /** 
  * @brief  Maximum size of the TX buffer (bytes)
@@ -101,6 +101,9 @@ typedef struct {
     CommandQueue_t    queue;
     char              txBuffer[HC05_TX_BUFFER_SIZE];
     char              rxBuffer[HC05_RX_BUFFER_SIZE];
+    volatile uint16_t rxReadPos;                     /*!< Software read cursor for circular DMA RX buffer */
+    char              rxLineBuf[CMD_MAX_LEN];        /*!< Line accumulator across IDLE/HT/TC DMA events */
+    uint8_t           rxLineIdx;                     /*!< Current write index in rxLineBuf */
     HC05_LQR_t        lqr;
     HC05_Setpoint_t   setpoint;
     HC05_Controller_t control;

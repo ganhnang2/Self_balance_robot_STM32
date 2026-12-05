@@ -255,21 +255,3 @@ MPU6050_Status_t MPU6050_CalibrateAccel(MPU6050_t *dev, uint16_t numSamples)
 
     return MPU6050_OK;
 }
-
-/*===========================================================================*/
-/*                         Complementary Filter                              */
-/*===========================================================================*/
-float MPU6050_ComplementaryFilter(float prevAngle, float gyroRate,
-                                   float accelAngle, float dt, float alpha)
-{
-    /*
-     * Blend two sources:
-     *   - Gyro integration  → fast response, but drifts over time
-     *   - Accel angle       → slow, noisy under vibration, but drift-free
-     *
-     * angle = alpha * (prevAngle + gyroRate*dt) + (1-alpha) * accelAngle
-     *
-     * Typical: alpha = 0.98, dt = 0.005 (200Hz)
-     */
-    return (alpha * (prevAngle + gyroRate * dt)) + ((1.0f - alpha) * accelAngle);
-}

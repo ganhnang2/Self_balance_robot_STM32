@@ -45,13 +45,12 @@ extern "C" {
 /**
  * @brief Default anti-windup clamping limit for integrated position state int_p (m*s).
  */
-#define LQR_INT_X_MAX               2.5f           /*!< Max |int_pos| (m*s) for slope/offset compensation */
+#define LQR_INT_X_MAX               1.5f           /*!< Max |int_pos| (m*s) for slope/offset compensation */
 
 /**
  * @brief Maximum allowed position tracking error |p - pos_ref| (meters) for stall/tipping safety.
  */
-#define LQR_ERROR_X_MAX               0.2f           /*!< Max |err_pos| (m) so pitch balance always dominates */
-
+#define LQR_ERROR_X_MAX             0.2f           /*!< Max |err_pos| (m) so pitch balance always dominates */
 
 /**
  * @brief Default saturation limit for differential yaw lock voltage |V_yaw| (Volts).
